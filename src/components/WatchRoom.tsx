@@ -35,6 +35,7 @@ import {
   encryptChatPayload,
 } from '../lib/crypto.ts';
 import { formatFileMatchTag, parseMediaUrl } from '../lib/mediaUtils.ts';
+import { playReceivePing, playSendPing } from '../lib/soundUtils.ts';
 import { ClockSyncTracker, computeTargetPosition } from '../lib/syncEngine.ts';
 import { useTheme } from '../lib/theme.ts';
 import { ChatPanel, type DecryptedChatItem } from './ChatPanel.tsx';
@@ -82,7 +83,9 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
   const [roomName, setRoomName] = useState('Watch Party');
   const [visibility, setVisibility] = useState<RoomVisibility>('public');
+  const myIdRef = useRef('');
   const [myId, setMyId] = useState('');
+  myIdRef.current = myId;
   const [hostId, setHostId] = useState('');
   const [partyStarted, setPartyStarted] = useState(false);
   const [settings, setSettings] = useState<RoomSettingsPayload>({
@@ -489,6 +492,9 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 if (REACTION_EMOJIS.has(payload.text.trim()) && !payload.imageDataUrl) {
                   triggerFloatingReaction(payload.text.trim(), msg.envelope.senderName);
                 }
+                if (msg.envelope.senderId !== myIdRef.current) {
+                  playReceivePing();
+                }
                 setMessages((prev) => [
                   ...prev.slice(-199),
                   {
@@ -667,6 +673,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const handleSendChat = async (text: string, image?: { dataUrl: string; name: string }) => {
     const key = roomKeyRef.current;
     if (!key || !myId) return;
+    playSendPing();
     const timestamp = Date.now();
     const { iv, ciphertext } = await encryptChatPayload(key, roomId, myId, timestamp, {
       text,

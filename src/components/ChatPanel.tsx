@@ -21,6 +21,7 @@ import {
   UserX,
   Users,
   Volume2,
+  VolumeX,
   PhoneCall,
 } from 'lucide-react';
 import type {
@@ -29,6 +30,7 @@ import type {
   RoomSettingsPayload,
 } from '../../shared/protocol.ts';
 import { parseMediaUrl } from '../lib/mediaUtils.ts';
+import { isChatSoundEnabled, setChatSoundEnabled } from '../lib/soundUtils.ts';
 import { compressImageToDataUrl } from '../lib/subtitleUtils.ts';
 
 export interface DecryptedChatItem {
@@ -167,6 +169,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   };
 
   const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(() => new Set());
+  const [soundOn, setSoundOn] = useState<boolean>(isChatSoundEnabled);
+
+  const handleToggleSound = () => {
+    const next = !soundOn;
+    setSoundOn(next);
+    setChatSoundEnabled(next);
+  };
 
   const renderMessageText = (msgId: string, text: string) => {
     const isSpoiler = settings.blockSpoilers && /\|\|.+?\|\|/.test(text);
@@ -275,12 +284,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </span>
             )}
           </div>
-          <span
-            className="font-mono text-[10px] text-emerald-400/80 bg-emerald-500/10 px-1.5 py-0.5 rounded"
-            title="Room Safety Code"
-          >
-            {keyFingerprint || '••••-••••'}
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              className="p-1 rounded-lg hover:bg-white/10 text-emerald-300"
+              title={soundOn ? 'Mute chat ping sounds' : 'Enable chat ping sounds'}
+            >
+              {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
+            </button>
+            <span
+              className="font-mono text-[10px] text-emerald-400/80 bg-emerald-500/10 px-1.5 py-0.5 rounded"
+              title="Room Safety Code"
+            >
+              {keyFingerprint || '••••-••••'}
+            </span>
+          </div>
         </div>
       )}
 
