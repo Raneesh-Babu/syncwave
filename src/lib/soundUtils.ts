@@ -56,11 +56,17 @@ function playTone(
 }
 
 export function playSendPing(): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    navigator.vibrate(15);
+  }
   if (!isChatSoundEnabled()) return;
   playTone(540, 760, 0.09, 0.07);
 }
 
 export function playReceivePing(): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    navigator.vibrate([22, 35, 22]);
+  }
   if (!isChatSoundEnabled()) return;
   playTone(587.33, 659.25, 0.08, 0.08, 0);
   playTone(783.99, 880.0, 0.11, 0.07, 0.07);

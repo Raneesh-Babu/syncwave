@@ -41,7 +41,7 @@ import { useTheme } from '../lib/theme.ts';
 import { ChatPanel, type DecryptedChatItem } from './ChatPanel.tsx';
 import { PartyLobbyScreen } from './PartyLobbyScreen.tsx';
 import { RoomSettingsModal } from './RoomSettingsModal.tsx';
-import { VideoStage, type FloatingReaction } from './VideoStage.tsx';
+import { VideoStage, type FloatingChatToast, type FloatingReaction } from './VideoStage.tsx';
 
 interface WatchRoomProps {
   roomId: string;
@@ -105,6 +105,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [keyFingerprint, setKeyFingerprint] = useState('');
   const [messages, setMessages] = useState<DecryptedChatItem[]>([]);
   const [floatingReactions, setFloatingReactions] = useState<FloatingReaction[]>([]);
+  const [floatingChatToasts, setFloatingChatToasts] = useState<FloatingChatToast[]>([]);
+  const [unreadCount, setUnreadCount] = useState(0);
+  const activeChatTabRef = useRef<'chat' | 'queue' | 'people'>('chat');
+  const viewModeRef = useRef<string>('split');
 
   const [playbackState, setPlaybackState] = useState<PlaybackState>({
     sourceType: 'none',
@@ -168,6 +172,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [viewMode, setViewMode] = useState<ViewMode>(
     () => (localStorage.getItem('syncwave:viewMode') as ViewMode) || 'split',
   );
+  viewModeRef.current = viewMode;
   const [customVideoPct, setCustomVideoPct] = useState<number>(
     () => Number(localStorage.getItem('syncwave:customPct')) || 65,
   );
@@ -199,6 +204,14 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     setTimeout(() => {
       setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
     }, 2600);
+  }, []);
+
+  const triggerChatToast = useCallback((senderName: string, text: string) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setFloatingChatToasts((prev) => [...prev.slice(-2), { id, senderName, text }]);
+    setTimeout(() => {
+      setFloatingChatToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4000);
   }, []);
 
   const cleanupVoice = useCallback(() => {
@@ -494,6 +507,17 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 }
                 if (msg.envelope.senderId !== myIdRef.current) {
                   playReceivePing();
+                  const isChatHidden =
+                    activeChatTabRef.current !== 'chat' ||
+                    viewModeRef.current === 'focus' ||
+                    Boolean(document.fullscreenElement);
+                  if (isChatHidden) {
+                    setUnreadCount((c) => c + 1);
+                    triggerChatToast(
+                      msg.envelope.senderName,
+                      payload.text || (payload.imageDataUrl ? '📷 Sent an image' : ''),
+                    );
+                  }
                 }
                 setMessages((prev) => [
                   ...prev.slice(-199),
@@ -989,6 +1013,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             localFileUrl={localFileUrl}
             subtitleTrack={subtitleTrack}
             floatingReactions={floatingReactions}
+            floatingChatToasts={floatingChatToasts}
             recentMessages={messages}
             onLocalFileSelected={handleLocalFileSelected}
             onSubtitleSelected={(track) => sendWs({ type: 'subtitle:set', track })}
@@ -1202,6 +1227,11 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             privateVoiceMode={privateVoiceMode}
             voiceStatus={voiceStatus}
             compactMobile={isKeyboardOpen}
+            unreadCount={unreadCount}
+            onActiveTabChange={(tab) => {
+              activeChatTabRef.current = tab;
+              if (tab === 'chat') setUnreadCount(0);
+            }}
             onUnlockVoiceAudio={() => {
               for (const audio of voiceAudioElsRef.current.values()) {
                 audio.play().then(() => setVoiceStatus('connected')).catch(() => {});

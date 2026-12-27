@@ -101,6 +101,12 @@ export interface FloatingReaction {
   senderName: string;
 }
 
+export interface FloatingChatToast {
+  id: string;
+  senderName: string;
+  text: string;
+}
+
 interface VideoStageProps {
   playbackState: PlaybackState;
   clockSync: ClockSyncTracker;
@@ -109,6 +115,7 @@ interface VideoStageProps {
   localFileUrl: string | null;
   subtitleTrack: SubtitleTrackPayload | null;
   floatingReactions: FloatingReaction[];
+  floatingChatToasts?: FloatingChatToast[];
   recentMessages: DecryptedChatItem[];
   onLocalFileSelected: (file: File) => void;
   onSubtitleSelected: (track: SubtitleTrackPayload | null) => void;
@@ -126,6 +133,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   localFileUrl,
   subtitleTrack,
   floatingReactions,
+  floatingChatToasts = [],
   recentMessages,
   onLocalFileSelected,
   onSubtitleSelected,
@@ -1143,6 +1151,21 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             >
               <span>{r.emoji}</span>
               <span className="text-[10px] text-slate-300">{r.senderName}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Over-Screen Incoming Message Toasts (shown in Fullscreen, Focus, or when Chat tab is closed) */}
+      {floatingChatToasts.length > 0 && (
+        <div className="pointer-events-none absolute bottom-12 left-3 max-w-[78%] flex flex-col gap-1.5 z-30">
+          {floatingChatToasts.map((t) => (
+            <div
+              key={t.id}
+              className="px-3 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/15 text-xs text-white shadow-xl"
+            >
+              <span className="font-semibold text-[#00E5FF]">{t.senderName}: </span>
+              <span className="text-slate-100 break-words">{t.text}</span>
             </div>
           ))}
         </div>

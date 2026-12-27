@@ -60,6 +60,8 @@ interface ChatPanelProps {
   privateVoiceMode?: boolean;
   voiceStatus?: 'off' | 'connecting' | 'connected' | 'blocked';
   compactMobile?: boolean;
+  unreadCount?: number;
+  onActiveTabChange?: (tab: 'chat' | 'queue' | 'people') => void;
   onUnlockVoiceAudio?: () => void;
   onTogglePrivateVoice?: () => void;
   onSendMessage: (text: string, image?: { dataUrl: string; name: string }) => void;
@@ -103,6 +105,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   privateVoiceMode = false,
   voiceStatus = 'off',
   compactMobile = false,
+  unreadCount = 0,
+  onActiveTabChange,
   onUnlockVoiceAudio,
   onTogglePrivateVoice,
   onSendMessage,
@@ -235,7 +239,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       <div className="flex items-center border-b border-white/10 bg-white/[0.02] p-1.5 gap-1">
         <button
           type="button"
-          onClick={() => setActiveTab('chat')}
+          onClick={() => {
+            setActiveTab('chat');
+            onActiveTabChange?.('chat');
+          }}
           className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-medium transition-colors ${
             activeTab === 'chat'
               ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-500/30'
@@ -243,11 +250,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           }`}
         >
           <MessageSquare className="w-3.5 h-3.5" />
-          Chat
+          <span>Chat</span>
+          {unreadCount > 0 && activeTab !== 'chat' && (
+            <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-4">
+              {unreadCount > 99 ? '99+' : unreadCount}
+            </span>
+          )}
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('queue')}
+          onClick={() => {
+            setActiveTab('queue');
+            onActiveTabChange?.('queue');
+          }}
           className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-medium transition-colors ${
             activeTab === 'queue'
               ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-500/30'
@@ -259,7 +274,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
         </button>
         <button
           type="button"
-          onClick={() => setActiveTab('people')}
+          onClick={() => {
+            setActiveTab('people');
+            onActiveTabChange?.('people');
+          }}
           className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-2 rounded-xl text-xs font-medium transition-colors ${
             activeTab === 'people'
               ? 'bg-indigo-500/20 text-indigo-200 border border-indigo-500/30'
