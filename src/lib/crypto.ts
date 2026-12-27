@@ -1,0 +1,181 @@
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function fromBase64(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function toHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function generateSecureSecret(byteLength = 18): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(byteLength));
+  return toBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Derives a server-side authentication verifier from a passphrase.
+ * Uses a distinct domain-separation salt so the server never learns the E2EE key.
+ */
+export async function deriveAuthVerifier(passphrase: string): Promise<string> {
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(passphrase),
+    'PBKDF2',
+    false,
+    ['deriveBits'],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: encoder.encode('syncprime:auth-verifier:v1'),
+      iterations: 120_000,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    256,
+  );
+  return toHex(new Uint8Array(bits));
+}
+
+/**
+ * Derives the AES-256-GCM room encryption key.
+ * For private rooms, uses the passphrase + roomId.
+ * For public rooms, uses a room-scoped key so chat frames are still AES-GCM encrypted in transit.
+ */
+export async function deriveRoomKey(roomId: string, secret?: string): Promise<CryptoKey> {
+  const material = secret && secret.length > 0 ? secret : `public-room:${roomId}`;
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(material),
+    'PBKDF2',
+    false,
+    ['deriveKey'],
+  );
+
+  return crypto.subtle.deriveKey(
+    {
+      name: 'PBKDF2',
+      salt: encoder.encode(`syncprime:e2ee-chat:v1:${roomId}`),
+      iterations: secret && secret.length > 0 ? 150_000 : 10_000,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+/**
+ * Computes a human-verifiable Short Authentication String (SAS) fingerprint for the room key.
+ */
+export async function computeKeyFingerprint(key: CryptoKey): Promise<string> {
+  const raw = await crypto.subtle.exportKey('raw', key);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', raw));
+  const hex = toHex(digest.slice(0, 8)).toUpperCase();
+  return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
+}
+
+export async function encryptChatMessage(
+  key: CryptoKey,
+  roomId: string,
+  senderId: string,
+  timestamp: number,
+  plaintext: string,
+): Promise<{ iv: string; ciphertext: string }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = encoder.encode(`${roomId}|${senderId}|${timestamp}`);
+
+  const encrypted = await crypto.subtle.encrypt(
+    {
+      name: 'AES-GCM',
+      iv,
+      additionalData: aad,
+    },
+    key,
+    encoder.encode(plaintext),
+  );
+
+  return {
+    iv: toBase64(iv),
+    ciphertext: toBase64(new Uint8Array(encrypted)),
+  };
+}
+
+export async function decryptChatMessage(
+  key: CryptoKey,
+  roomId: string,
+  senderId: string,
+  timestamp: number,
+  ivB64: string,
+  ciphertextB64: string,
+): Promise<string> {
+  const iv = fromBase64(ivB64);
+  const ciphertext = fromBase64(ciphertextB64);
+  const aad = encoder.encode(`${roomId}|${senderId}|${timestamp}`);
+
+  const decrypted = await crypto.subtle.decrypt(
+    {
+      name: 'AES-GCM',
+      iv: new Uint8Array(iv),
+      additionalData: aad,
+    },
+    key,
+    new Uint8Array(ciphertext),
+  );
+
+  return decoder.decode(decrypted);
+}
+
+export interface ChatPayload {
+  text: string;
+  imageDataUrl?: string;
+  imageName?: string;
+}
+
+export async function encryptChatPayload(
+  key: CryptoKey,
+  roomId: string,
+  senderId: string,
+  timestamp: number,
+  payload: ChatPayload,
+): Promise<{ iv: string; ciphertext: string }> {
+  return encryptChatMessage(key, roomId, senderId, timestamp, JSON.stringify(payload));
+}
+
+export async function decryptChatPayload(
+  key: CryptoKey,
+  roomId: string,
+  senderId: string,
+  timestamp: number,
+  ivB64: string,
+  ciphertextB64: string,
+): Promise<ChatPayload> {
+  const raw = await decryptChatMessage(key, roomId, senderId, timestamp, ivB64, ciphertextB64);
+  try {
+    const parsed = JSON.parse(raw) as ChatPayload;
+    if (parsed && typeof parsed.text === 'string') {
+      return parsed;
+    }
+  } catch {
+    // plain text fallback
+  }
+  return { text: raw };
+}

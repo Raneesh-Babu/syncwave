@@ -1,0 +1,1213 @@
+import React, { useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
+import {
+  AlertCircle,
+  Captions,
+  FileVideo,
+  Globe,
+  HardDrive,
+  Lock,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  PictureInPicture2,
+  Radio,
+  Sparkles,
+  Upload,
+  X,
+  Youtube,
+} from 'lucide-react';
+import type { PlaybackState, SubtitleTrackPayload, SyncStatus } from '../../shared/protocol.ts';
+import { extractYouTubeVideoId } from '../lib/mediaUtils.ts';
+import { srtToVtt } from '../lib/subtitleUtils.ts';
+import {
+  ClockSyncTracker,
+  computeTargetPosition,
+  evaluateSyncCorrection,
+} from '../lib/syncEngine.ts';
+import type { DecryptedChatItem } from './ChatPanel.tsx';
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        element: HTMLElement | string,
+        options: {
+          videoId: string;
+          playerVars?: Record<string, string | number>;
+          events?: {
+            onReady?: (event: { target: YTPlayer }) => void;
+            onStateChange?: (event: { data: number; target: YTPlayer }) => void;
+          };
+        },
+      ) => YTPlayer;
+      PlayerState: {
+        ENDED: number;
+        PLAYING: number;
+        PAUSED: number;
+        BUFFERING: number;
+        CUED: number;
+      };
+    };
+    onYouTubeIframeAPIReady?: () => void;
+    documentPictureInPicture?: {
+      requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
+      window?: Window | null;
+    };
+  }
+}
+
+interface YTPlayer {
+  playVideo: () => void;
+  pauseVideo: () => void;
+  seekTo: (seconds: number, allowSeekAhead: boolean) => void;
+  getCurrentTime: () => number;
+  getPlayerState: () => number;
+  setPlaybackRate: (rate: number) => void;
+  loadVideoById: (videoId: string, startSeconds?: number) => void;
+  cueVideoById: (videoId: string, startSeconds?: number) => void;
+  isMuted?: () => boolean;
+  mute?: () => void;
+  unMute?: () => void;
+  destroy: () => void;
+}
+
+let ytApiPromise: Promise<void> | null = null;
+function loadYouTubeIframeApi(): Promise<void> {
+  if (window.YT?.Player) return Promise.resolve();
+  if (ytApiPromise) return ytApiPromise;
+
+  ytApiPromise = new Promise<void>((resolve) => {
+    const existing = document.querySelector('script[src*="youtube.com/iframe_api"]');
+    const prevReady = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => {
+      prevReady?.();
+      resolve();
+    };
+    if (!existing) {
+      const tag = document.createElement('script');
+      tag.src = 'https://www.youtube.com/iframe_api';
+      tag.async = true;
+      document.head.appendChild(tag);
+    }
+  });
+
+  return ytApiPromise;
+}
+
+export interface FloatingReaction {
+  id: string;
+  emoji: string;
+  senderName: string;
+}
+
+interface VideoStageProps {
+  playbackState: PlaybackState;
+  clockSync: ClockSyncTracker;
+  canControl: boolean;
+  autoCatchUpSync?: boolean;
+  localFileUrl: string | null;
+  subtitleTrack: SubtitleTrackPayload | null;
+  floatingReactions: FloatingReaction[];
+  recentMessages: DecryptedChatItem[];
+  onLocalFileSelected: (file: File) => void;
+  onSubtitleSelected: (track: SubtitleTrackPayload | null) => void;
+  onPlaybackAction: (action: 'play' | 'pause' | 'seek' | 'rate', position: number, playbackRate?: number) => void;
+  onVideoEnded: () => void;
+  onTelemetryUpdate: (driftMs: number | null, syncStatus: SyncStatus) => void;
+  onSendFullscreenChat: (text: string) => void;
+}
+
+export const VideoStage: React.FC<VideoStageProps> = ({
+  playbackState,
+  clockSync,
+  canControl,
+  autoCatchUpSync = true,
+  localFileUrl,
+  subtitleTrack,
+  floatingReactions,
+  recentMessages,
+  onLocalFileSelected,
+  onSubtitleSelected,
+  onPlaybackAction,
+  onVideoEnded,
+  onTelemetryUpdate,
+  onSendFullscreenChat,
+}) => {
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const ytContainerRef = useRef<HTMLDivElement | null>(null);
+  const ytPlayerRef = useRef<YTPlayer | null>(null);
+  const hlsRef = useRef<Hls | null>(null);
+
+  const suppressUntilRef = useRef<number>(0);
+  const lastAutoSeekAtRef = useRef<number>(0);
+  const lastUserActionAtRef = useRef<number>(0);
+  const isBufferingRef = useRef<boolean>(false);
+  const playbackStateRef = useRef<PlaybackState>(playbackState);
+  playbackStateRef.current = playbackState;
+
+  const [ytReady, setYtReady] = useState(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [dragOver, setDragOver] = useState(false);
+  const [gdriveFallbackPreview, setGdriveFallbackPreview] = useState(false);
+  const [showGdriveBanner, setShowGdriveBanner] = useState(true);
+  const [isPipActive, setIsPipActive] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showFullscreenChat, setShowFullscreenChat] = useState(false);
+  const [fsChatDraft, setFsChatDraft] = useState('');
+  const [muteReactions, setMuteReactions] = useState(false);
+  const [subtitleBlobUrl, setSubtitleBlobUrl] = useState<string | null>(null);
+
+  // Draggable, resizable PiP state + 2s auto-hide controls
+  const [pipPos, setPipPos] = useState<{ x: number; y: number } | null>(null);
+  const [pipSize, setPipSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [pipControlsVisible, setPipControlsVisible] = useState(true);
+  const pipHideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pipDragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
+
+  const suppressOutgoing = (ms = 650) => {
+    suppressUntilRef.current = Date.now() + ms;
+  };
+
+  // Convert subtitleTrack VTT text to a Blob URL for HTML5 <track>
+  useEffect(() => {
+    if (!subtitleTrack) {
+      setSubtitleBlobUrl(null);
+      return;
+    }
+    const blob = new Blob([subtitleTrack.vttText], { type: 'text/vtt' });
+    const url = URL.createObjectURL(blob);
+    setSubtitleBlobUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [subtitleTrack]);
+
+  // Listen for Picture-in-Picture & Fullscreen state changes
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const onEnter = () => setIsPipActive(true);
+    const onLeave = () => setIsPipActive(false);
+    video.addEventListener('enterpictureinpicture', onEnter);
+    video.addEventListener('leavepictureinpicture', onLeave);
+    return () => {
+      video.removeEventListener('enterpictureinpicture', onEnter);
+      video.removeEventListener('leavepictureinpicture', onLeave);
+    };
+  }, [playbackState.sourceType, gdriveFallbackPreview]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = document.fullscreenElement === stageContainerRef.current;
+      setIsFullscreen(active);
+      if (!active) setShowFullscreenChat(false);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  // 1. Setup YouTube Player when sourceType === 'youtube'
+  useEffect(() => {
+    if (playbackState.sourceType !== 'youtube') {
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        ytPlayerRef.current = null;
+      }
+      setYtReady(false);
+      return;
+    }
+
+    const videoId = extractYouTubeVideoId(playbackState.sourceUrl);
+    if (!videoId) {
+      setMediaError('Invalid YouTube video ID.');
+      return;
+    }
+
+    let cancelled = false;
+    setMediaError(null);
+
+    loadYouTubeIframeApi().then(() => {
+      if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
+
+      if (ytPlayerRef.current) {
+        suppressOutgoing(2000);
+        lastAutoSeekAtRef.current = Date.now();
+        const state = playbackStateRef.current;
+        const targetPos = computeTargetPosition(
+          state,
+          clockSync.getEstimatedServerNow(),
+        );
+        if (state.isPlaying) {
+          ytPlayerRef.current.loadVideoById(videoId, targetPos);
+        } else {
+          ytPlayerRef.current.cueVideoById(videoId, targetPos);
+        }
+        return;
+      }
+
+      ytContainerRef.current.innerHTML = '';
+      const mountEl = document.createElement('div');
+      mountEl.className = 'w-full h-full';
+      ytContainerRef.current.appendChild(mountEl);
+
+      ytPlayerRef.current = new window.YT.Player(mountEl, {
+        videoId,
+        playerVars: {
+          autoplay: playbackStateRef.current.isPlaying ? 1 : 0,
+          rel: 0,
+          modestbranding: 1,
+          playsinline: 1,
+        },
+        events: {
+          onReady: (e) => {
+            if (cancelled) return;
+            setYtReady(true);
+            suppressOutgoing(1500);
+            const state = playbackStateRef.current;
+            const targetPos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
+            if (targetPos > 1.0) {
+              e.target.seekTo(targetPos, true);
+            }
+            if (state.isPlaying) {
+              e.target.playVideo();
+            } else {
+              e.target.pauseVideo();
+            }
+          },
+          onStateChange: (e) => {
+            if (cancelled) return;
+            const YTState = window.YT?.PlayerState;
+            if (!YTState) return;
+            if (e.data === YTState.ENDED) {
+              onVideoEnded();
+              return;
+            }
+            if (Date.now() < suppressUntilRef.current) return;
+            const state = playbackStateRef.current;
+            const currentPos = e.target.getCurrentTime();
+
+            if (e.data === YTState.PLAYING) {
+              if (!canControl) {
+                if (!state.isPlaying) {
+                  suppressOutgoing(1000);
+                  e.target.pauseVideo();
+                }
+                return;
+              }
+              if (!state.isPlaying) {
+                lastUserActionAtRef.current = Date.now();
+                onPlaybackAction('play', currentPos);
+              }
+            } else if (e.data === YTState.PAUSED) {
+              if (!canControl) {
+                if (state.isPlaying) {
+                  suppressOutgoing(1000);
+                  e.target.playVideo();
+                }
+                return;
+              }
+              if (state.isPlaying) {
+                lastUserActionAtRef.current = Date.now();
+                onPlaybackAction('pause', currentPos);
+              }
+            }
+          },
+        },
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [playbackState.sourceType, playbackState.sourceUrl]);
+
+  // 2. Setup HTML5 / HLS / Google Drive / Local Video Source
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+    setMediaError(null);
+    setGdriveFallbackPreview(false);
+    setShowGdriveBanner(true);
+    isBufferingRef.current = false;
+    lastAutoSeekAtRef.current = Date.now();
+    suppressOutgoing(2000);
+
+    if (playbackState.sourceType === 'none' || playbackState.sourceType === 'youtube') {
+      video.pause();
+      video.removeAttribute('src');
+      video.srcObject = null;
+      video.load();
+      return;
+    }
+
+    if (playbackState.sourceType === 'gdrive') {
+      video.pause();
+      video.srcObject = null;
+      video.src = playbackState.sourceUrl;
+      video.load();
+      return;
+    }
+
+    if (playbackState.sourceType === 'local') {
+      video.pause();
+      video.srcObject = null;
+      if (localFileUrl) {
+        video.src = localFileUrl;
+        video.load();
+      } else {
+        video.removeAttribute('src');
+      }
+      return;
+    }
+
+    if (playbackState.sourceType === 'hls') {
+      video.pause();
+      video.srcObject = null;
+      if (Hls.isSupported()) {
+        const hls = new Hls({
+          enableWorker: true,
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          startLevel: -1,
+        });
+        hls.loadSource(playbackState.sourceUrl);
+        hls.attachMedia(video);
+        hls.on(Hls.Events.ERROR, (_evt, data) => {
+          if (data.fatal) {
+            setMediaError('Failed to load HLS stream. Check URL or CORS headers.');
+          }
+        });
+        hlsRef.current = hls;
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = playbackState.sourceUrl;
+      } else {
+        setMediaError('HLS playback is not supported in this browser.');
+      }
+      return;
+    }
+
+    if (playbackState.sourceType === 'url') {
+      video.pause();
+      video.srcObject = null;
+      video.src = playbackState.sourceUrl;
+      video.load();
+    }
+  }, [playbackState.sourceType, playbackState.sourceUrl, localFileUrl]);
+
+  // 3. Immediate sync when authoritative playbackState changes
+  useEffect(() => {
+    const targetPos = computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
+    const justActedLocally = Date.now() - lastUserActionAtRef.current < 2500;
+
+    if (playbackState.sourceType === 'youtube' && ytPlayerRef.current && ytReady) {
+      const player = ytPlayerRef.current;
+      suppressOutgoing(1600);
+      const localPos = player.getCurrentTime();
+      if (!justActedLocally && Math.abs(localPos - targetPos) > 1.8) {
+        lastAutoSeekAtRef.current = Date.now();
+        player.seekTo(targetPos, true);
+      }
+      if (playbackState.playbackRate) {
+        player.setPlaybackRate(playbackState.playbackRate);
+      }
+      if (playbackState.isPlaying) {
+        player.playVideo();
+      } else {
+        player.pauseVideo();
+      }
+      return;
+    }
+
+    const video = videoRef.current;
+    if (
+      !video ||
+      playbackState.sourceType === 'none' ||
+      playbackState.sourceType === 'youtube' ||
+      (playbackState.sourceType === 'gdrive' && gdriveFallbackPreview)
+    ) {
+      return;
+    }
+
+    suppressOutgoing(1600);
+    if (!justActedLocally && video.readyState >= 1 && Math.abs(video.currentTime - targetPos) > 1.8 && Number.isFinite(targetPos)) {
+      lastAutoSeekAtRef.current = Date.now();
+      video.currentTime = targetPos;
+    }
+    video.playbackRate = playbackState.playbackRate || 1;
+    if (playbackState.isPlaying) {
+      if (video.paused) {
+        video.play().catch(() => {});
+      }
+    } else if (!video.paused) {
+      video.pause();
+    }
+  }, [
+    playbackState.isPlaying,
+    playbackState.basePosition,
+    playbackState.updatedAtServerTime,
+    playbackState.playbackRate,
+    playbackState.sourceType,
+    ytReady,
+    gdriveFallbackPreview,
+    clockSync,
+  ]);
+
+  // 4. Continuous adaptive drift correction loop (every 1000ms with 8s seek cooldown)
+  useEffect(() => {
+    const SEEK_COOLDOWN_MS = 8000;
+    const interval = setInterval(() => {
+      const state = playbackStateRef.current;
+      if (state.sourceType === 'none') {
+        onTelemetryUpdate(null, 'no-media');
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastUserActionAtRef.current < 2500) {
+        return;
+      }
+      const targetPos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
+
+      if (state.sourceType === 'gdrive' && gdriveFallbackPreview) {
+        onTelemetryUpdate(0, 'synced');
+        return;
+      }
+
+      if (state.sourceType === 'youtube') {
+        const player = ytPlayerRef.current;
+        if (!player || !ytReady) return;
+        const ytState = player.getPlayerState?.();
+        if (
+          ytState === window.YT?.PlayerState.BUFFERING ||
+          ytState === window.YT?.PlayerState.CUED ||
+          ytState === -1
+        ) {
+          onTelemetryUpdate(null, state.isPlaying ? 'buffering' : 'synced');
+          return;
+        }
+        if (!state.isPlaying && ytState === window.YT?.PlayerState.PLAYING) {
+          suppressOutgoing(1500);
+          player.pauseVideo();
+        }
+        const localPos = player.getCurrentTime();
+        const correction = evaluateSyncCorrection(localPos, targetPos, state.isPlaying, state.playbackRate, false);
+
+        if (correction.kind === 'hard-seek' && now - lastAutoSeekAtRef.current > SEEK_COOLDOWN_MS) {
+          lastAutoSeekAtRef.current = now;
+          suppressOutgoing(1500);
+          player.seekTo(correction.seekTo, true);
+          onTelemetryUpdate(correction.driftMs, 'drifting');
+        } else {
+          onTelemetryUpdate(correction.driftMs, Math.abs(correction.driftMs) > 600 ? 'drifting' : 'synced');
+        }
+        return;
+      }
+
+      const video = videoRef.current;
+      if (!video || (state.sourceType === 'local' && !localFileUrl)) {
+        onTelemetryUpdate(null, 'no-media');
+        return;
+      }
+
+      if (video.readyState < 2 || video.seeking || isBufferingRef.current) {
+        onTelemetryUpdate(null, 'buffering');
+        return;
+      }
+
+      const correction = evaluateSyncCorrection(
+        video.currentTime,
+        targetPos,
+        state.isPlaying,
+        state.playbackRate,
+        autoCatchUpSync,
+      );
+
+      if (correction.kind === 'hard-seek' && now - lastAutoSeekAtRef.current > SEEK_COOLDOWN_MS) {
+        lastAutoSeekAtRef.current = now;
+        suppressOutgoing(1500);
+        video.currentTime = correction.seekTo;
+        video.playbackRate = state.playbackRate;
+        onTelemetryUpdate(correction.driftMs, 'drifting');
+      } else if (correction.kind === 'rate-nudge') {
+        video.playbackRate = correction.rate;
+        onTelemetryUpdate(correction.driftMs, 'drifting');
+      } else {
+        if (Math.abs(video.playbackRate - state.playbackRate) > 0.001) {
+          video.playbackRate = state.playbackRate;
+        }
+        onTelemetryUpdate(correction.driftMs, 'synced');
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [clockSync, ytReady, localFileUrl, gdriveFallbackPreview, autoCatchUpSync, onTelemetryUpdate]);
+
+  // 5. Keyboard Shortcuts (Space, ArrowLeft/Right, M, P, F)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      const state = playbackStateRef.current;
+      if (state.sourceType === 'none') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!canControl) return;
+        const pos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
+        onPlaybackAction(state.isPlaying ? 'pause' : 'play', pos);
+      } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+        if (!canControl) return;
+        e.preventDefault();
+        const delta = e.code === 'ArrowRight' ? 5 : -5;
+        const pos = Math.max(0, computeTargetPosition(state, clockSync.getEstimatedServerNow()) + delta);
+        onPlaybackAction('seek', pos);
+      } else if (e.key.toLowerCase() === 'm') {
+        const video = videoRef.current;
+        if (video) {
+          video.muted = !video.muted;
+        } else if (ytPlayerRef.current?.isMuted) {
+          if (ytPlayerRef.current.isMuted()) ytPlayerRef.current.unMute?.();
+          else ytPlayerRef.current.mute?.();
+        }
+      } else if (e.key.toLowerCase() === 'p') {
+        handleTogglePip();
+      } else if (e.key.toLowerCase() === 'f') {
+        handleToggleFullscreen();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canControl, clockSync, onPlaybackAction]);
+
+  // HTML5 Video event handlers
+  const handleHtml5Play = () => {
+    const video = videoRef.current;
+    if (!video || Date.now() < suppressUntilRef.current || video.readyState < 2) return;
+    if (!canControl) {
+      if (!playbackStateRef.current.isPlaying) {
+        suppressOutgoing(800);
+        video.pause();
+      }
+      return;
+    }
+    if (!playbackStateRef.current.isPlaying) {
+      lastUserActionAtRef.current = Date.now();
+      onPlaybackAction('play', video.currentTime);
+    }
+  };
+
+  const handleHtml5Pause = () => {
+    const video = videoRef.current;
+    if (!video || Date.now() < suppressUntilRef.current || video.seeking || video.readyState < 2) return;
+    if (!canControl) {
+      if (playbackStateRef.current.isPlaying) {
+        suppressOutgoing(800);
+        video.play().catch(() => {});
+      }
+      return;
+    }
+    if (playbackStateRef.current.isPlaying) {
+      lastUserActionAtRef.current = Date.now();
+      onPlaybackAction('pause', video.currentTime);
+    }
+  };
+
+  const handleHtml5Seeked = () => {
+    const video = videoRef.current;
+    if (!video || Date.now() < suppressUntilRef.current || video.readyState < 2) return;
+    const expectedPos = computeTargetPosition(playbackStateRef.current, clockSync.getEstimatedServerNow());
+    if (!canControl) {
+      suppressOutgoing(800);
+      video.currentTime = expectedPos;
+      return;
+    }
+    if (Math.abs(video.currentTime - expectedPos) > 1.2) {
+      lastUserActionAtRef.current = Date.now();
+      onPlaybackAction('seek', video.currentTime);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (/\.(srt|vtt)$/i.test(file.name)) {
+      const text = await file.text();
+      onSubtitleSelected({ name: file.name, vttText: srtToVtt(text) });
+      return;
+    }
+    if (file.type.startsWith('video/') || /\.(mp4|webm|mkv|mov|ogg)$/i.test(file.name)) {
+      onLocalFileSelected(file);
+    }
+  };
+
+  const docPipWindowRef = useRef<Window | null>(null);
+  const stagePlaceholderRef = useRef<HTMLDivElement | null>(null);
+
+  const handleTogglePip = async () => {
+    // 1. If a Document PiP OS window is open, close it and restore stage
+    if (docPipWindowRef.current && !docPipWindowRef.current.closed) {
+      docPipWindowRef.current.close();
+      docPipWindowRef.current = null;
+      setIsPipActive(false);
+      return;
+    }
+
+    // 2. Try native OS Picture-in-Picture for HTML5 <video> (works outside app on Desktop & Android/iOS)
+    if (playbackState.sourceType !== 'youtube') {
+      const video = videoRef.current as (HTMLVideoElement & {
+        webkitSupportsPresentationMode?: (mode: string) => boolean;
+        webkitSetPresentationMode?: (mode: string) => void;
+        webkitPresentationMode?: string;
+      }) | null;
+      if (video) {
+        try {
+          if (document.pictureInPictureElement) {
+            await document.exitPictureInPicture();
+            setIsPipActive(false);
+            return;
+          }
+          if (typeof video.requestPictureInPicture === 'function') {
+            await video.requestPictureInPicture();
+            setIsPipActive(true);
+            return;
+          }
+          if (video.webkitSupportsPresentationMode?.('picture-in-picture')) {
+            const nextMode = video.webkitPresentationMode === 'picture-in-picture' ? 'inline' : 'picture-in-picture';
+            video.webkitSetPresentationMode?.(nextMode);
+            setIsPipActive(nextMode === 'picture-in-picture');
+            return;
+          }
+        } catch {
+          // Fall through to Document PiP or in-app mini-player
+        }
+      }
+    }
+
+    // 3. Try Document Picture-in-Picture API (OS-level floating window outside app for YouTube & all sources)
+    if (window.documentPictureInPicture?.requestWindow && stageContainerRef.current) {
+      try {
+        const pipWin = await window.documentPictureInPicture.requestWindow({
+          width: 440,
+          height: 250,
+        });
+        docPipWindowRef.current = pipWin;
+        pipWin.document.body.style.margin = '0';
+        pipWin.document.body.style.background = '#000';
+        pipWin.document.body.style.display = 'flex';
+        pipWin.document.body.style.alignItems = 'center';
+        pipWin.document.body.style.justifyContent = 'center';
+        pipWin.document.body.style.height = '100vh';
+
+        const stageEl = stageContainerRef.current;
+        const parent = stageEl.parentElement;
+        if (parent) {
+          const placeholder = document.createElement('div');
+          placeholder.className = 'w-full aspect-video max-h-[28vh] sm:max-h-none rounded-2xl bg-black/40 border border-white/10 flex items-center justify-center text-xs text-slate-400';
+          placeholder.textContent = 'Playing in Picture-in-Picture window';
+          stagePlaceholderRef.current = placeholder;
+          parent.insertBefore(placeholder, stageEl);
+        }
+        pipWin.document.body.appendChild(stageEl);
+        setIsPipActive(true);
+
+        pipWin.addEventListener('pagehide', () => {
+          if (stagePlaceholderRef.current?.parentElement) {
+            stagePlaceholderRef.current.parentElement.insertBefore(stageEl, stagePlaceholderRef.current);
+            stagePlaceholderRef.current.remove();
+          }
+          docPipWindowRef.current = null;
+          setIsPipActive(false);
+        });
+        return;
+      } catch {
+        // Fall through to in-app draggable mini-player
+      }
+    }
+
+    // 4. Universal In-App Draggable/Resizable Floating Mini-Player PiP fallback
+    setIsPipActive((prev) => !prev);
+  };
+
+  const handleToggleFullscreen = async () => {
+    const el = stageContainerRef.current;
+    if (!el) return;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const canUsePip =
+    playbackState.sourceType !== 'none' &&
+    !(playbackState.sourceType === 'gdrive' && gdriveFallbackPreview) &&
+    !(playbackState.sourceType === 'local' && !localFileUrl);
+
+  const needsLocalFile = playbackState.sourceType === 'local' && !localFileUrl;
+
+  const isInAppMiniPip =
+    isPipActive &&
+    (typeof document === 'undefined' || !document.pictureInPictureElement) &&
+    !docPipWindowRef.current;
+
+  const revealPipControls = () => {
+    setPipControlsVisible(true);
+    if (pipHideTimerRef.current) clearTimeout(pipHideTimerRef.current);
+    pipHideTimerRef.current = setTimeout(() => {
+      setPipControlsVisible(false);
+    }, 2000);
+  };
+
+  useEffect(() => {
+    if (playbackState.sourceType !== 'none') {
+      revealPipControls();
+    } else {
+      setPipControlsVisible(true);
+      if (pipHideTimerRef.current) clearTimeout(pipHideTimerRef.current);
+    }
+    if (isInAppMiniPip && !pipPos && typeof window !== 'undefined') {
+      const w = pipSize === 'sm' ? 176 : pipSize === 'lg' ? 320 : 256;
+      setPipPos({
+        x: Math.max(12, window.innerWidth - w - 12),
+        y: Math.max(60, window.innerHeight - 210),
+      });
+    }
+    return () => {
+      if (pipHideTimerRef.current) clearTimeout(pipHideTimerRef.current);
+    };
+  }, [isInAppMiniPip, playbackState.sourceType, playbackState.sourceUrl]);
+
+  const handlePipPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    revealPipControls();
+    if (!isInAppMiniPip) return;
+    if ((e.target as HTMLElement).closest('button, label, input')) return;
+    const rect = stageContainerRef.current?.getBoundingClientRect();
+    const curX = pipPos?.x ?? rect?.left ?? 16;
+    const curY = pipPos?.y ?? rect?.top ?? 80;
+    pipDragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: curX,
+      origY: curY,
+      moved: false,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+
+  const handlePipPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isInAppMiniPip || !pipDragRef.current) return;
+    const dx = e.clientX - pipDragRef.current.startX;
+    const dy = e.clientY - pipDragRef.current.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      pipDragRef.current.moved = true;
+    }
+    const rect = stageContainerRef.current?.getBoundingClientRect();
+    const w = rect?.width || 256;
+    const h = rect?.height || 144;
+    const nextX = Math.max(8, Math.min(window.innerWidth - w - 8, pipDragRef.current.origX + dx));
+    const nextY = Math.max(8, Math.min(window.innerHeight - h - 8, pipDragRef.current.origY + dy));
+    setPipPos({ x: nextX, y: nextY });
+  };
+
+  const handlePipPointerUp = () => {
+    pipDragRef.current = null;
+  };
+
+  useEffect(() => {
+    if (!isInAppMiniPip || !pipPos || typeof window === 'undefined') return;
+    const w = pipSize === 'sm' ? 176 : pipSize === 'lg' ? 320 : 256;
+    const h = Math.round((w * 9) / 16);
+    setPipPos((prev) => {
+      if (!prev) return prev;
+      const clampedX = Math.max(8, Math.min(window.innerWidth - w - 8, prev.x));
+      const clampedY = Math.max(8, Math.min(window.innerHeight - h - 8, prev.y));
+      if (clampedX === prev.x && clampedY === prev.y) return prev;
+      return { x: clampedX, y: clampedY };
+    });
+  }, [pipSize, isInAppMiniPip]);
+
+  const pipWidthClass =
+    pipSize === 'sm' ? 'w-44' : pipSize === 'lg' ? 'w-80' : 'w-64';
+
+  return (
+    <div
+      ref={stageContainerRef}
+      onPointerDown={handlePipPointerDown}
+      onPointerMove={handlePipPointerMove}
+      onPointerUp={handlePipPointerUp}
+      onPointerCancel={handlePipPointerUp}
+      onMouseMove={() => {
+        if (playbackState.sourceType !== 'none') revealPipControls();
+      }}
+      style={
+        isInAppMiniPip && pipPos
+          ? { left: `${pipPos.x}px`, top: `${pipPos.y}px`, touchAction: 'none' }
+          : undefined
+      }
+      className={
+        isInAppMiniPip
+          ? `video-stage-surface fixed ${pipWidthClass} aspect-video bg-[#05070B] rounded-xl overflow-hidden border border-[#00E5FF]/50 shadow-2xl z-50 cursor-grab active:cursor-grabbing select-none`
+          : `video-stage-surface relative w-full aspect-video max-h-[28vh] sm:max-h-none bg-[#05070B] rounded-2xl overflow-hidden border transition-colors ${
+              dragOver ? 'border-indigo-400 bg-indigo-950/20' : 'border-white/10'
+            } shadow-2xl`
+      }
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragOver(true);
+      }}
+      onDragLeave={() => setDragOver(false)}
+      onDrop={handleDrop}
+    >
+      {/* Empty State */}
+      {playbackState.sourceType === 'none' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center p-3 sm:p-6 text-center bg-gradient-to-b from-slate-900/40 to-[#05070B] overflow-y-auto">
+          <div className="w-10 h-10 sm:w-16 sm:h-16 rounded-xl sm:rounded-2xl bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center mb-2 sm:mb-4 shrink-0">
+            <Radio className="w-5 h-5 sm:w-8 sm:h-8 text-indigo-400" />
+          </div>
+          <h3 className="text-sm sm:text-lg font-semibold text-white mb-1">Ready for Synchronized Playback</h3>
+          <p className="text-[11px] sm:text-sm text-slate-400 max-w-md mb-2.5 sm:mb-6 leading-snug">
+            Tap Media above to paste a YouTube, Google Drive, or stream URL, or drop a local video/subtitle here.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-1.5 sm:gap-3 text-[10px] sm:text-xs text-slate-300">
+            <span className="inline-flex items-center gap-1 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-white/5 border border-white/10">
+              <Youtube className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-rose-400" /> YouTube
+            </span>
+            <span className="inline-flex items-center gap-1 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-white/5 border border-white/10">
+              <HardDrive className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400" /> Google Drive
+            </span>
+            <span className="inline-flex items-center gap-1 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-white/5 border border-white/10">
+              <Globe className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-sky-400" /> MP4 / HLS
+            </span>
+            <span className="inline-flex items-center gap-1 px-2 sm:px-3 py-1 sm:py-1.5 rounded-full bg-white/5 border border-white/10">
+              <FileVideo className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-400" /> Local + CC
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* YouTube Container */}
+      {playbackState.sourceType === 'youtube' && (
+        <div ref={ytContainerRef} className="w-full h-full" />
+      )}
+
+      {/* Google Drive Fallback Preview Embed */}
+      {playbackState.sourceType === 'gdrive' && gdriveFallbackPreview && (
+        <div className="w-full h-full flex flex-col bg-black">
+          <iframe
+            src={`https://drive.google.com/file/d/${playbackState.sourceUrl.split('/').pop()}/preview`}
+            className="w-full flex-1 border-0"
+            allow="autoplay; fullscreen"
+            allowFullScreen
+            title="Google Drive Video Player"
+          />
+          {showGdriveBanner && (
+            <div className="px-3 py-1.5 bg-[#0E121B] border-t border-white/10 flex items-center justify-between gap-2 text-xs text-amber-300">
+              <div className="flex items-center gap-2 min-w-0">
+                <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Using Google Drive Preview fallback (direct stream unavailable for this file)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGdriveBanner(false)}
+                className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white shrink-0"
+                aria-label="Close notice"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* HTML5 / HLS / Google Drive Stream / Local Video Element */}
+      {playbackState.sourceType !== 'none' &&
+        playbackState.sourceType !== 'youtube' &&
+        !(playbackState.sourceType === 'gdrive' && gdriveFallbackPreview) && (
+          <video
+            ref={videoRef}
+            className="w-full h-full object-contain bg-black"
+            controls={canControl || playbackState.sourceType === 'local'}
+            preload="auto"
+            playsInline
+            onLoadedMetadata={(e) => {
+              const v = e.currentTarget;
+              const state = playbackStateRef.current;
+              const target = computeTargetPosition(state, clockSync.getEstimatedServerNow());
+              if (Math.abs(v.currentTime - target) > 1.0 && Number.isFinite(target)) {
+                suppressOutgoing(1200);
+                v.currentTime = target;
+              }
+              if (state.isPlaying && v.paused) {
+                suppressOutgoing(1200);
+                v.play().catch(() => {});
+              }
+            }}
+            onPlay={() => {
+              isBufferingRef.current = false;
+              handleHtml5Play();
+            }}
+            onPlaying={() => {
+              isBufferingRef.current = false;
+            }}
+            onCanPlay={() => {
+              isBufferingRef.current = false;
+            }}
+            onWaiting={() => {
+              isBufferingRef.current = true;
+            }}
+            onPause={handleHtml5Pause}
+            onSeeked={handleHtml5Seeked}
+            onEnded={() => {
+              onVideoEnded();
+            }}
+            onError={() => {
+              if (playbackState.sourceType === 'url') {
+                setMediaError('Could not play this video URL (CORS or unsupported format).');
+              } else if (playbackState.sourceType === 'gdrive') {
+                setGdriveFallbackPreview(true);
+              }
+            }}
+          >
+            {subtitleBlobUrl && (
+              <track
+                kind="subtitles"
+                src={subtitleBlobUrl}
+                srcLang="en"
+                label={subtitleTrack?.name || 'Subtitles'}
+                default
+              />
+            )}
+          </video>
+        )}
+
+      {/* Local File Match Prompt for Peers */}
+      {needsLocalFile && (
+        <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-10">
+          <FileVideo className="w-12 h-12 text-emerald-400 mb-3" />
+          <h3 className="text-base font-semibold text-white mb-1">Local Video Sync Active</h3>
+          <p className="text-sm text-slate-300 mb-1">
+            Room is playing: <span className="font-mono text-emerald-300">{playbackState.sourceTitle}</span>
+          </p>
+          <p className="text-xs text-slate-400 mb-5 max-w-sm">
+            Select or drop your matching local video file to watch in zero-upload 4K sync.
+          </p>
+          <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-medium text-sm transition-colors">
+            <Upload className="w-4 h-4" />
+            Choose Local Video
+            <input
+              type="file"
+              accept="video/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) onLocalFileSelected(file);
+              }}
+            />
+          </label>
+        </div>
+      )}
+
+      {/* Top-left floating toolbar (auto-hides after 2s, shows on touch/hover) */}
+      {playbackState.sourceType !== 'none' && pipControlsVisible && (
+        <div className="absolute top-3 left-3 flex items-center gap-1.5 z-20 transition-opacity duration-200">
+          {canUsePip && (
+            <button
+              type="button"
+              onClick={handleTogglePip}
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 backdrop-blur-md transition-colors ${
+                isPipActive
+                  ? 'bg-indigo-600/90 border-indigo-400/50 text-white'
+                  : 'bg-black/65 hover:bg-black/85 border-white/15 text-slate-200'
+              }`}
+              title="Picture-in-Picture (P)"
+            >
+              <PictureInPicture2 className="w-3.5 h-3.5" />
+              {isPipActive ? 'Exit PiP' : 'PiP'}
+            </button>
+          )}
+
+          {isInAppMiniPip && (
+            <button
+              type="button"
+              onClick={() => {
+                revealPipControls();
+                setPipSize((s) => (s === 'sm' ? 'md' : s === 'md' ? 'lg' : 'sm'));
+              }}
+              className="px-2 py-1.5 rounded-xl border bg-black/65 hover:bg-black/85 border-white/15 text-slate-200 text-[10px] font-mono backdrop-blur-md"
+              title="Resize PiP window"
+            >
+              {pipSize.toUpperCase()}
+            </button>
+          )}
+
+          {playbackState.sourceType !== 'youtube' && (
+            <label
+              className={`cursor-pointer px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 backdrop-blur-md transition-colors ${
+                subtitleTrack
+                  ? 'bg-emerald-600/80 border-emerald-400/50 text-white'
+                  : 'bg-black/65 hover:bg-black/85 border-white/15 text-slate-200'
+              }`}
+              title="Load .srt or .vtt subtitles for the room"
+            >
+              <Captions className="w-3.5 h-3.5" />
+              {subtitleTrack ? 'Subtitles On' : 'CC'}
+              <input
+                type="file"
+                accept=".srt,.vtt"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (file) {
+                    const text = await file.text();
+                    onSubtitleSelected({ name: file.name, vttText: srtToVtt(text) });
+                  }
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setMuteReactions((v) => !v)}
+            className={`px-2 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 backdrop-blur-md transition-colors ${
+              muteReactions
+                ? 'bg-black/65 border-white/15 text-slate-500'
+                : 'bg-black/65 hover:bg-black/85 border-white/15 text-amber-300'
+            }`}
+            title={muteReactions ? 'Show floating reactions' : 'Hide floating reactions'}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            className="px-2 py-1.5 rounded-xl border bg-black/65 hover:bg-black/85 border-white/15 text-slate-200 backdrop-blur-md transition-colors"
+            title="Fullscreen (F)"
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+
+          {isFullscreen && (
+            <button
+              type="button"
+              onClick={() => setShowFullscreenChat((v) => !v)}
+              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 backdrop-blur-md transition-colors ${
+                showFullscreenChat
+                  ? 'bg-indigo-600/90 border-indigo-400/50 text-white'
+                  : 'bg-black/65 hover:bg-black/85 border-white/15 text-slate-200'
+              }`}
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              Chat
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Floating Theater Reactions */}
+      {!muteReactions && floatingReactions.length > 0 && (
+        <div className="pointer-events-none absolute bottom-14 right-4 flex flex-col items-end gap-1.5 z-20">
+          {floatingReactions.map((r) => (
+            <div
+              key={r.id}
+              className="px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-sm flex items-center gap-1.5 animate-bounce shadow-lg"
+            >
+              <span>{r.emoji}</span>
+              <span className="text-[10px] text-slate-300">{r.senderName}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Fullscreen Translucent Chat Overlay */}
+      {isFullscreen && showFullscreenChat && (
+        <div className="absolute top-14 right-4 bottom-16 w-80 bg-black/75 backdrop-blur-xl border border-white/15 rounded-2xl flex flex-col overflow-hidden z-30 shadow-2xl">
+          <div className="px-3 py-2 border-b border-white/10 text-xs font-semibold text-white">
+            Encrypted Chat (Fullscreen)
+          </div>
+          <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+            {recentMessages.slice(-20).map((m) => (
+              <div key={m.id} className="text-slate-200 break-words">
+                {m.kind === 'system' ? (
+                  <span className="text-slate-400 italic">{m.text}</span>
+                ) : (
+                  <>
+                    <span className="font-semibold text-indigo-300">{m.senderName}: </span>
+                    <span>{m.text}</span>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!fsChatDraft.trim()) return;
+              onSendFullscreenChat(fsChatDraft.trim());
+              setFsChatDraft('');
+            }}
+            className="p-2 border-t border-white/10 flex gap-1.5"
+          >
+            <input
+              type="text"
+              value={fsChatDraft}
+              onChange={(e) => setFsChatDraft(e.target.value)}
+              placeholder="Encrypted message…"
+              className="flex-1 bg-white/10 border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white outline-none"
+            />
+            <button
+              type="submit"
+              className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium"
+            >
+              Send
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Error Banner */}
+      {mediaError && (
+        <div className="absolute bottom-14 left-4 right-4 bg-rose-950/90 border border-rose-500/40 text-rose-200 px-4 py-2.5 rounded-xl text-xs flex items-center gap-2 z-20">
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{mediaError}</span>
+        </div>
+      )}
+
+      {/* Host-only lock indicator */}
+      {!canControl && playbackState.sourceType !== 'none' && (
+        <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/70 border border-white/10 text-[11px] text-amber-300 flex items-center gap-1.5 pointer-events-none z-20">
+          <Lock className="w-3 h-3" /> Host Controls Locked
+        </div>
+      )}
+    </div>
+  );
+};

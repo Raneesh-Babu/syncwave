@@ -1,0 +1,19 @@
+{
+  "name": "SyncWave — Watch Party",
+  "short_name": "SyncWave",
+  "description": "Synchronized watch parties with private encrypted chat.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#080C16",
+  "theme_color": "#080C16",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
