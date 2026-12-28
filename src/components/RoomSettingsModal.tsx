@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Activity,
   Check,
   ChevronLeft,
   Copy,
@@ -14,6 +15,9 @@ import type {
   RoomSettingsPayload,
   RoomVisibility,
 } from '../../shared/protocol.ts';
+
+declare const __APP_BUILD_ID__: string;
+declare const __APP_BUILD_TIME__: string;
 
 interface RoomSettingsModalProps {
   roomId: string;
@@ -467,6 +471,19 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           >
             <LogOut className="w-3.5 h-3.5" /> Leave Watch Party
           </button>
+
+          <div className="pt-3 flex flex-col items-center justify-center gap-1 text-xs text-slate-400">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#00E5FF]" />
+              <span className="font-semibold text-white">SyncWave</span>
+              <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[#00E5FF]">
+                {typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
+              </span>
+            </div>
+            <span className="text-[11px] font-mono text-slate-400">
+              Updated: {typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : 'dev'}
+            </span>
+          </div>
         </div>
       </main>
     </div>

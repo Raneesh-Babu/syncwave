@@ -35,6 +35,9 @@ import { deriveAuthVerifier, generateSecureSecret } from '../lib/crypto.ts';
 import { formatTime, parseMediaUrl } from '../lib/mediaUtils.ts';
 import { useTheme } from '../lib/theme.ts';
 
+declare const __APP_BUILD_ID__: string;
+declare const __APP_BUILD_TIME__: string;
+
 export interface JoinSessionPayload {
   roomId: string;
   displayName: string;
@@ -1173,6 +1176,21 @@ export const Lobby: React.FC<LobbyProps> = ({
                   {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                   {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
                 </button>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#00E5FF]" />
+                  <div>
+                    <span className="font-semibold text-white">SyncWave</span>
+                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                      Updated: {typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : 'dev'}
+                    </p>
+                  </div>
+                </div>
+                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[#00E5FF] shrink-0">
+                  {typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
+                </span>
               </div>
             </div>
           </section>

@@ -9,15 +9,19 @@ import {
   LayoutGrid,
   Link2,
   LogOut,
+  Mic,
+  MicOff,
   MonitorPlay,
   Moon,
   PhoneCall,
+  PhoneOff,
   Plus,
   RefreshCw,
   Settings,
   Sliders,
   Sun,
   Video,
+  Volume2,
 } from 'lucide-react';
 import type {
   ClientMessage,
@@ -58,6 +62,16 @@ const ICE_SERVERS: RTCConfiguration = {
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
+    {
+      urls: 'turn:openrelay.metered.ca:80',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
+    {
+      urls: 'turn:openrelay.metered.ca:443',
+      username: 'openrelayproject',
+      credential: 'openrelayproject',
+    },
   ],
   iceCandidatePoolSize: 4,
 };
@@ -273,7 +287,18 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           setVoiceStatus('connected');
-        } else if (pc.iceConnectionState === 'failed') {
+        } else if (pc.iceConnectionState === 'checking' || pc.iceConnectionState === 'new') {
+          setVoiceStatus('connecting');
+        } else if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+          setVoiceStatus('connecting');
+          pc.restartIce?.();
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') {
+          setVoiceStatus('connected');
+        } else if (pc.connectionState === 'failed') {
           pc.restartIce?.();
         }
       };
@@ -290,11 +315,16 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           voiceAudioElsRef.current.set(peerId, audio);
         }
         audio.srcObject = stream;
+        audio.muted = false;
         void applyPrivateAudioRouting(audio, privateVoiceMode);
-        audio.play().then(() => {
-          setVoiceStatus('connected');
-        }).catch(() => {
+        audio.play().catch(() => {
           setVoiceStatus('blocked');
+          const unlockOnTap = () => {
+            for (const el of voiceAudioElsRef.current.values()) {
+              el.play().then(() => setVoiceStatus('connected')).catch(() => {});
+            }
+          };
+          window.addEventListener('pointerdown', unlockOnTap, { once: true });
         });
       };
 
@@ -792,6 +822,11 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               };
 
               if (signal.kind === 'offer' && signal.sdp) {
+                const existing = voicePeersRef.current.get(fromId);
+                if (existing && existing.signalingState !== 'stable' && myIdRef.current && myIdRef.current < fromId) {
+                  // Impolite peer ignores colliding offer
+                  break;
+                }
                 const pc = createVoicePeer(fromId, false);
                 await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
                 await flushPendingIce(pc);
@@ -1008,61 +1043,50 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [connected, clockSync, sendWs]);
 
-  // Voice Activity Detection for speaking avatar rings + video auto-ducking
+  // Voice Activity Detection (local mic only so remote <audio> WebRTC playback is never affected)
   useEffect(() => {
-    if (!voiceJoined && voiceAudioElsRef.current.size === 0) {
+    if (!voiceJoined || !voiceStreamRef.current || !myId) {
       setSpeakingPeerIds(new Set());
       return;
     }
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const analysers = new Map<string, { analyser: AnalyserNode; data: Uint8Array<ArrayBuffer> }>();
-
-    const attachStream = (id: string, stream: MediaStream) => {
-      if (analysers.has(id) || stream.getAudioTracks().length === 0) return;
-      try {
-        const src = ctx.createMediaStreamSource(stream);
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
-        src.connect(analyser);
-        analysers.set(id, { analyser, data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)) });
-      } catch {
-        // ignore unsupported stream
-      }
-    };
+    const stream = voiceStreamRef.current;
+    if (stream.getAudioTracks().length === 0) {
+      ctx.close().catch(() => {});
+      return;
+    }
+    let analyser: AnalyserNode;
+    let data: Uint8Array<ArrayBuffer>;
+    try {
+      const src = ctx.createMediaStreamSource(stream);
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      data = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+    } catch {
+      ctx.close().catch(() => {});
+      return;
+    }
 
     const timer = setInterval(() => {
-      if (voiceStreamRef.current && myId && !voiceMuted) {
-        attachStream(myId, voiceStreamRef.current);
+      if (voiceMuted) {
+        setSpeakingPeerIds(new Set());
+        return;
       }
-      for (const [pid, audio] of voiceAudioElsRef.current.entries()) {
-        if (audio.srcObject instanceof MediaStream) {
-          attachStream(pid, audio.srcObject);
-        }
-      }
-      for (const [id] of analysers.entries()) {
-        if (id !== myId && !voiceAudioElsRef.current.has(id)) {
-          analysers.delete(id);
-        }
-      }
-      const nextSpeaking = new Set<string>();
-      for (const [id, entry] of analysers.entries()) {
-        if (id === myId && voiceMuted) continue;
-        entry.analyser.getByteFrequencyData(entry.data);
-        let sum = 0;
-        for (let i = 0; i < entry.data.length; i++) sum += entry.data[i];
-        const avg = sum / entry.data.length;
-        if (avg > 18) nextSpeaking.add(id);
-      }
-      setSpeakingPeerIds(nextSpeaking);
+      analyser.getByteFrequencyData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) sum += data[i];
+      const avg = sum / data.length;
+      setSpeakingPeerIds(avg > 18 ? new Set([myId]) : new Set());
     }, 250);
 
     return () => {
       clearInterval(timer);
       ctx.close().catch(() => {});
     };
-  }, [voiceJoined, voiceMuted, myId, participants.length]);
+  }, [voiceJoined, voiceMuted, myId]);
 
   // Sync bookmark state with loaded media
   useEffect(() => {
@@ -1291,7 +1315,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
       const activeVoicePeers = participants.filter((p) => p.id !== myId && p.voiceActive);
       if (activeVoicePeers.length === 0) {
-        setVoiceStatus('connected');
+        setVoiceStatus('connecting');
       } else {
         for (const p of activeVoicePeers) {
           createVoicePeer(p.id, true);
@@ -1655,6 +1679,95 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           </button>
         </div>
       )}
+
+      {/* Voice Call Bar in Chat-Only Mode (or when another peer is in Voice) */}
+      {settings.roomMode === 'chat' &&
+        (voiceJoined || participants.some((p) => p.id !== myId && p.voiceActive)) && (
+          <div
+            className={`shrink-0 px-3 sm:px-4 py-2 border-b flex items-center justify-between gap-2 text-xs ${
+              theme === 'light'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                : 'bg-emerald-950/40 border-emerald-500/25 text-emerald-200'
+            }`}
+          >
+            {voiceJoined ? (
+              <>
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <span className="font-semibold truncate">
+                    {voiceStatus === 'blocked'
+                      ? 'Audio blocked — tap Enable'
+                      : voiceStatus === 'connecting'
+                        ? participants.some((p) => p.id !== myId && p.voiceActive)
+                          ? 'Connecting voice…'
+                          : 'Waiting for friend to join…'
+                        : 'Voice Call Connected'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {voiceStatus === 'blocked' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        for (const audio of voiceAudioElsRef.current.values()) {
+                          audio.play().then(() => setVoiceStatus('connected')).catch(() => {});
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-semibold text-[11px]"
+                    >
+                      Enable Audio
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleToggleMute}
+                    className={`p-1.5 rounded-lg border ${
+                      voiceMuted
+                        ? 'bg-rose-500/20 border-rose-400/50 text-rose-400'
+                        : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-400'
+                    }`}
+                    title={voiceMuted ? 'Unmute Mic' : 'Mute Mic'}
+                  >
+                    {voiceMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleTogglePrivateVoice}
+                    className={`p-1.5 rounded-lg border ${
+                      privateVoiceMode
+                        ? 'bg-sky-500/20 border-sky-400/50 text-sky-400'
+                        : 'bg-white/10 border-white/15'
+                    }`}
+                    title={privateVoiceMode ? 'Private Earpiece Mode' : 'Speaker Mode'}
+                  >
+                    {privateVoiceMode ? <PhoneCall className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleToggleVoice}
+                    className="p-1.5 rounded-lg bg-rose-500 text-white"
+                    title="End Voice Call"
+                  >
+                    <PhoneOff className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="font-medium truncate">
+                  📞 {participants.find((p) => p.id !== myId && p.voiceActive)?.displayName} is in a voice call
+                </span>
+                <button
+                  type="button"
+                  onClick={handleToggleVoice}
+                  className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-[11px] shrink-0"
+                >
+                  Join Call
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
       {/* Main Layout: Pure Private Chat OR Video + Chat */}
       <main
