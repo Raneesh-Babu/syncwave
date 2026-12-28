@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   Bell,
+  Bookmark,
   Calendar,
   Check,
   ClipboardPaste,
@@ -81,12 +82,40 @@ export const Lobby: React.FC<LobbyProps> = ({
 
   // Create Party Modal
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [lastRoom, setLastRoom] = useState<{
+    roomId: string;
+    roomName: string;
+    secret?: string;
+    joinedAt: number;
+  } | null>(() => {
+    try {
+      const raw = localStorage.getItem('syncwave:lastRoom');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (parsed?.roomId && Date.now() - (parsed.joinedAt || 0) < 6 * 3600_000) {
+        return parsed;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  });
+  const [watchlist, setWatchlist] = useState<
+    { sourceType: string; sourceUrl: string; sourceTitle: string; savedAt: number }[]
+  >(() => {
+    try {
+      return JSON.parse(localStorage.getItem('syncwave:watchlist') || '[]');
+    } catch {
+      return [];
+    }
+  });
   const [roomName, setRoomName] = useState('');
   const [visibility, setVisibility] = useState<RoomVisibility>('private');
   const [passphrase, setPassphrase] = useState(() => generateSecureSecret(10));
   const [initialMediaUrl, setInitialMediaUrl] = useState('');
   const [maxViewers, setMaxViewers] = useState<number | null>(6);
   const [startInLobby, setStartInLobby] = useState(true);
+  const [chatOnlyMode, setChatOnlyMode] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -308,7 +337,7 @@ export const Lobby: React.FC<LobbyProps> = ({
     }
 
     let parsedMedia = null;
-    if (initialMediaUrl.trim()) {
+    if (!chatOnlyMode && initialMediaUrl.trim()) {
       parsedMedia = parseMediaUrl(initialMediaUrl.trim());
       if (!parsedMedia) {
         setCreateError('Invalid media URL. Use YouTube, Google Drive, MP4, or HLS.');
@@ -318,18 +347,20 @@ export const Lobby: React.FC<LobbyProps> = ({
 
     setCreating(true);
     try {
+      const effectiveVis: RoomVisibility = chatOnlyMode ? 'private' : visibility;
       const authVerifier =
-        visibility === 'private' ? await deriveAuthVerifier(passphrase.trim()) : undefined;
+        effectiveVis === 'private' ? await deriveAuthVerifier(passphrase.trim()) : undefined;
 
       const res = await fetch('/api/rooms', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: roomName.trim() || `${cleanName}'s Party`,
-          visibility,
+          name: roomName.trim() || `${cleanName}'s ${chatOnlyMode ? 'Private Chat' : 'Party'}`,
+          visibility: effectiveVis,
           authVerifier,
           maxViewers,
-          startInLobby,
+          startInLobby: chatOnlyMode ? false : startInLobby,
+          chatOnly: chatOnlyMode,
           sourceType: parsedMedia?.sourceType,
           sourceUrl: parsedMedia?.sourceUrl,
           sourceTitle: parsedMedia?.sourceTitle,
@@ -342,12 +373,14 @@ export const Lobby: React.FC<LobbyProps> = ({
         return;
       }
 
-      recordRecentParty(data.roomId, data.name || 'Watch Party');
+      if (!chatOnlyMode) {
+        recordRecentParty(data.roomId, data.name || 'Watch Party');
+      }
       setShowCreateModal(false);
       onJoinRoom({
         roomId: data.roomId,
         displayName: cleanName,
-        secret: visibility === 'private' ? passphrase.trim() : undefined,
+        secret: effectiveVis === 'private' ? passphrase.trim() : undefined,
       });
     } catch {
       setCreateError('Network error while creating party.');
@@ -535,6 +568,46 @@ export const Lobby: React.FC<LobbyProps> = ({
         )}
         {activeNav === 'discover' && (
           <>
+            {/* Quick Rejoin Last Room Banner */}
+            {lastRoom && (
+              <div className="rounded-2xl bg-indigo-500/15 border border-indigo-400/35 px-4 py-3 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
+                    Rejoin Last Room
+                  </p>
+                  <p className="text-xs font-medium text-white truncate">
+                    {lastRoom.roomName} ({lastRoom.roomId})
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onJoinRoom({
+                        roomId: lastRoom.roomId,
+                        displayName: displayName.trim() || 'Guest',
+                        secret: lastRoom.secret,
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-xl syncwave-cyan-btn text-xs font-semibold"
+                  >
+                    Rejoin
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      localStorage.removeItem('syncwave:lastRoom');
+                      setLastRoom(null);
+                    }}
+                    className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400"
+                    title="Dismiss"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Quick Join Party */}
             <section className="space-y-2.5">
               <h2 className="text-base font-semibold text-white">Quick Join Party</h2>
@@ -603,14 +676,32 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(true)}
-                className="w-full py-3 rounded-xl syncwave-gradient-btn font-semibold text-sm flex items-center justify-center gap-2 transition-all"
-              >
-                <Plus className="w-4 h-4" />
-                Create New Party
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatOnlyMode(false);
+                    setShowCreateModal(true);
+                  }}
+                  className="w-full py-3 rounded-xl syncwave-gradient-btn font-semibold text-sm flex items-center justify-center gap-2 transition-all"
+                >
+                  <Plus className="w-4 h-4" />
+                  Create Watch Party
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatOnlyMode(true);
+                    setVisibility('private');
+                    setMaxViewers(2);
+                    setShowCreateModal(true);
+                  }}
+                  className="w-full py-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-semibold text-sm flex items-center justify-center gap-2 transition-all"
+                >
+                  <Lock className="w-4 h-4" />
+                  Start Private Chat
+                </button>
+              </div>
 
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#0B101D]/80 border border-white/10 text-[11px] text-slate-300">
@@ -627,6 +718,56 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </span>
               </div>
             </section>
+
+            {/* Saved Watchlist */}
+            {watchlist.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-semibold text-white flex items-center gap-1.5">
+                    <Bookmark className="w-4 h-4 text-amber-300" /> Saved Watchlist
+                  </h2>
+                  <span className="text-xs text-slate-400">{watchlist.length} saved</span>
+                </div>
+                <div className="space-y-2">
+                  {watchlist.slice(0, 5).map((item) => (
+                    <div
+                      key={item.sourceUrl}
+                      className="syncwave-card rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-white truncate">{item.sourceTitle}</p>
+                        <p className="text-[10px] text-slate-400 uppercase">{item.sourceType}</p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setInitialMediaUrl(item.sourceUrl);
+                            setRoomName(item.sourceTitle.slice(0, 40));
+                            setShowCreateModal(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#00E5FF]/15 hover:bg-[#00E5FF]/25 text-[#00E5FF] text-[11px] font-semibold"
+                        >
+                          Host
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = watchlist.filter((w) => w.sourceUrl !== item.sourceUrl);
+                            setWatchlist(next);
+                            localStorage.setItem('syncwave:watchlist', JSON.stringify(next));
+                          }}
+                          className="p-1 rounded-lg hover:bg-white/10 text-slate-400"
+                          title="Remove from watchlist"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Active Parties */}
             <section className="space-y-3">
@@ -1039,7 +1180,7 @@ export const Lobby: React.FC<LobbyProps> = ({
       </main>
 
       {/* Bottom Navigation Bar */}
-      <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0B101D]/95 backdrop-blur-xl border-t border-white/[0.08]">
+      <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0B101D]/95 backdrop-blur-xl border-t border-white/[0.08] pb-[env(safe-area-inset-bottom)]">
         <div className="max-w-3xl mx-auto grid grid-cols-4 py-2">
           {[
             { id: 'discover' as const, label: 'Discover', icon: Compass },
@@ -1074,7 +1215,16 @@ export const Lobby: React.FC<LobbyProps> = ({
             className="w-full max-w-md syncwave-card rounded-2xl p-6 space-y-4 shadow-2xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Create New Party</h3>
+              <div>
+                <h3 className="text-base font-bold text-white">
+                  {chatOnlyMode ? 'Start Private Chat' : 'Create New Party'}
+                </h3>
+                {chatOnlyMode && (
+                  <p className="text-[11px] text-emerald-300 mt-0.5">
+                    Invite-only • Zero storage • 24h auto-delete • View-once media
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
@@ -1086,54 +1236,60 @@ export const Lobby: React.FC<LobbyProps> = ({
 
             <div className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">Party Name</label>
+                <label className="block text-xs font-medium text-slate-300 mb-1">
+                  {chatOnlyMode ? 'Private Chat Name' : 'Party Name'}
+                </label>
                 <input
                   type="text"
                   value={roomName}
                   onChange={(e) => setRoomName(e.target.value)}
-                  placeholder="Interstellar Rewatch, Anime Night…"
+                  placeholder={chatOnlyMode ? 'Secret Chat, Squad Room…' : 'Interstellar Rewatch, Anime Night…'}
                   maxLength={60}
                   className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1">
-                  Video Link (Optional — YouTube, Google Drive, MP4, HLS)
-                </label>
-                <input
-                  type="text"
-                  value={initialMediaUrl}
-                  onChange={(e) => setInitialMediaUrl(e.target.value)}
-                  placeholder="Paste URL now or load inside party…"
-                  className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
-                />
-              </div>
+              {!chatOnlyMode && (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-300 mb-1">
+                      Video Link (Optional — YouTube, Google Drive, MP4, HLS)
+                    </label>
+                    <input
+                      type="text"
+                      value={initialMediaUrl}
+                      onChange={(e) => setInitialMediaUrl(e.target.value)}
+                      placeholder="Paste URL now or load inside party…"
+                      className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
+                    />
+                  </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setVisibility('private')}
-                  className={`py-2.5 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
-                    visibility === 'private'
-                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                      : 'bg-[#0A0F1C] border-white/10 text-slate-400'
-                  }`}
-                >
-                  <Lock className="w-3.5 h-3.5" /> Private Room
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setVisibility('public')}
-                  className={`py-2.5 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
-                    visibility === 'public'
-                      ? 'bg-[#00E5FF]/15 border-[#00E5FF]/40 text-[#00E5FF]'
-                      : 'bg-[#0A0F1C] border-white/10 text-slate-400'
-                  }`}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibility('private')}
+                      className={`py-2.5 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                        visibility === 'private'
+                          ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                          : 'bg-[#0A0F1C] border-white/10 text-slate-400'
+                      }`}
+                    >
+                      <Lock className="w-3.5 h-3.5" /> Private Room
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisibility('public')}
+                      className={`py-2.5 px-3 rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+                        visibility === 'public'
+                          ? 'bg-[#00E5FF]/15 border-[#00E5FF]/40 text-[#00E5FF]'
+                          : 'bg-[#0A0F1C] border-white/10 text-slate-400'
+                      }`}
                 >
                   <Globe className="w-3.5 h-3.5" /> Public Listed
                 </button>
               </div>
+              </>
+              )}
 
               {visibility === 'private' && (
                 <div>
@@ -1200,17 +1356,19 @@ export const Lobby: React.FC<LobbyProps> = ({
                   </div>
                 </div>
 
-                <label className="flex flex-col gap-1 text-slate-400">
-                  Start Mode
-                  <select
-                    value={startInLobby ? 'lobby' : 'direct'}
-                    onChange={(e) => setStartInLobby(e.target.value === 'lobby')}
-                    className="bg-[#0A0F1C] border border-white/10 rounded-xl px-3 py-2 text-white outline-none"
-                  >
-                    <option value="lobby">Party Lobby (Wait &amp; Ready)</option>
-                    <option value="direct">Direct to Player</option>
-                  </select>
-                </label>
+                {!chatOnlyMode && (
+                  <label className="flex flex-col gap-1 text-slate-400">
+                    Start Mode
+                    <select
+                      value={startInLobby ? 'lobby' : 'direct'}
+                      onChange={(e) => setStartInLobby(e.target.value === 'lobby')}
+                      className="bg-[#0A0F1C] border border-white/10 rounded-xl px-3 py-2 text-white outline-none"
+                    >
+                      <option value="lobby">Party Lobby (Wait &amp; Ready)</option>
+                      <option value="direct">Direct to Player</option>
+                    </select>
+                  </label>
+                )}
               </div>
             </div>
 

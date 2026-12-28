@@ -20,6 +20,7 @@ export interface QueueItem {
   sourceUrl: string;
   sourceTitle: string;
   addedBy: string;
+  votes?: string[];
 }
 
 export interface SubtitleTrackPayload {
@@ -38,6 +39,7 @@ export interface ParticipantInfo {
   isReady: boolean;
   voiceActive: boolean;
   isMuted: boolean;
+  inChat?: boolean;
   joinedAt: number;
 }
 
@@ -79,6 +81,8 @@ export interface RoomSettingsPayload {
   maxViewers: number | null;
   burnAfterMs: number | null;
   autoCatchUpSync: boolean;
+  autoPauseOnBuffer?: boolean;
+  roomMode?: 'watch' | 'chat';
   chatEnabled: boolean;
   syncSubtitles: boolean;
   blockSpoilers: boolean;
@@ -174,6 +178,10 @@ export type ClientMessage =
       type: 'queue:next';
     }
   | {
+      type: 'queue:vote';
+      itemId: string;
+    }
+  | {
       type: 'subtitle:set';
       track: SubtitleTrackPayload | null;
     }
@@ -186,6 +194,38 @@ export type ClientMessage =
       type: 'voice:signal';
       targetId: string;
       signal: VoiceSignalPayload;
+    }
+  | {
+      type: 'p2p:signal';
+      targetId: string;
+      signal: VoiceSignalPayload;
+    }
+  | {
+      type: 'chat:typing';
+      isTyping: boolean;
+      action?: 'typing' | 'recording' | 'media';
+    }
+  | {
+      type: 'chat:presence';
+      inChat: boolean;
+    }
+  | {
+      type: 'chat:media-opened';
+      msgId: string;
+    }
+  | {
+      type: 'chat:seen';
+      msgId: string;
+    }
+  | {
+      type: 'chat:delete';
+      msgId: string;
+    }
+  | {
+      type: 'chat:screenshot';
+    }
+  | {
+      type: 'chat:clear';
     };
 
 export type ServerMessage =
@@ -258,4 +298,38 @@ export type ServerMessage =
       type: 'voice:signal';
       fromId: string;
       signal: VoiceSignalPayload;
+    }
+  | {
+      type: 'p2p:signal';
+      fromId: string;
+      signal: VoiceSignalPayload;
+    }
+  | {
+      type: 'chat:typing';
+      senderId: string;
+      senderName: string;
+      isTyping: boolean;
+      action?: 'typing' | 'recording' | 'media';
+    }
+  | {
+      type: 'chat:media-opened';
+      msgId: string;
+      viewerId: string;
+      viewerName: string;
+    }
+  | {
+      type: 'chat:seen';
+      msgId: string;
+      viewerId: string;
+      viewerName: string;
+    }
+  | {
+      type: 'chat:delete';
+      msgId: string;
+    }
+  | {
+      type: 'chat:screenshot';
+    }
+  | {
+      type: 'chat:clear';
     };

@@ -148,6 +148,15 @@ export interface ChatPayload {
   text: string;
   imageDataUrl?: string;
   imageName?: string;
+  mediaType?: 'image' | 'voice' | 'video';
+  mediaDataUrl?: string;
+  mediaName?: string;
+  viewOnce?: boolean;
+  replyTo?: {
+    id: string;
+    senderName: string;
+    textPreview: string;
+  };
 }
 
 export async function encryptChatPayload(

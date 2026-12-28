@@ -31,6 +31,8 @@ interface RoomSettingsModalProps {
   onEndParty: () => void;
   onClose: () => void;
   onLeave: () => void;
+  theme?: 'dark' | 'light';
+  onToggleTheme?: () => void;
 }
 
 const ToggleSwitch: React.FC<{
@@ -70,6 +72,8 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   onEndParty,
   onClose,
   onLeave,
+  theme,
+  onToggleTheme,
 }) => {
   return (
     <div className="fixed inset-0 z-50 bg-[#080C16] overflow-y-auto flex flex-col">
@@ -225,6 +229,123 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             Party Permissions &amp; Settings
           </h3>
           <div className="syncwave-card rounded-2xl p-4 space-y-3.5">
+            {onToggleTheme && (
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-white">Appearance</p>
+                  <p className="text-[11px] text-slate-400">
+                    {theme === 'light' ? 'Light Mode' : 'Dark Mode'}
+                  </p>
+                </div>
+                <ToggleSwitch
+                  checked={theme === 'light'}
+                  onChange={() => onToggleTheme()}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium text-white">Watch Movie Mode</p>
+                <p className="text-[11px] text-slate-400">Toggle video player on/off for this room</p>
+              </div>
+              <ToggleSwitch
+                checked={settings.roomMode !== 'chat'}
+                disabled={!isHost}
+                onChange={(v) => onUpdateSettings({ roomMode: v ? 'watch' : 'chat' })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium text-white">Max People in Room</p>
+                <p className="text-[11px] text-slate-400">Adjust invite capacity</p>
+              </div>
+              <div className="flex items-center gap-1">
+                {[2, 4, 6, 10, null].map((n) => (
+                  <button
+                    key={n ?? '∞'}
+                    type="button"
+                    disabled={!isHost}
+                    onClick={() => onUpdateSettings({ maxViewers: n })}
+                    className={`px-2 py-1 rounded-lg border text-[11px] font-mono disabled:opacity-40 ${
+                      settings.maxViewers === n
+                        ? 'bg-[#00E5FF]/20 border-[#00E5FF]/40 text-[#00E5FF]'
+                        : 'bg-white/5 border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {n ?? '∞'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {settings.roomMode === 'chat' && (
+              <div className="pt-2 border-t border-white/[0.06] space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-medium text-white">Auto-Delete Messages Timer</p>
+                    <p className="text-[11px] text-slate-400">
+                      Current:{' '}
+                      {settings.burnAfterMs
+                        ? settings.burnAfterMs < 3_600_000
+                          ? `${Math.round(settings.burnAfterMs / 60_000)} min`
+                          : `${Math.round(settings.burnAfterMs / 3_600_000)} hr`
+                        : '24 hr'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {[
+                      { label: '1m', ms: 60_000 },
+                      { label: '5m', ms: 5 * 60_000 },
+                      { label: '1h', ms: 3_600_000 },
+                      { label: '24h', ms: 24 * 3_600_000 },
+                    ].map((opt) => (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => onUpdateSettings({ burnAfterMs: opt.ms })}
+                        className={`px-2 py-1 rounded-lg border text-[11px] font-mono disabled:opacity-40 ${
+                          settings.burnAfterMs === opt.ms
+                            ? 'bg-[#00E5FF]/20 border-[#00E5FF]/40 text-[#00E5FF]'
+                            : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    disabled={!isHost}
+                    placeholder="Custom minutes (1–1440)"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const mins = Number((e.target as HTMLInputElement).value);
+                        if (Number.isFinite(mins) && mins >= 1 && mins <= 1440) {
+                          onUpdateSettings({ burnAfterMs: Math.round(mins) * 60_000 });
+                        }
+                      }
+                    }}
+                    onBlur={(e) => {
+                      const mins = Number(e.target.value);
+                      if (Number.isFinite(mins) && mins >= 1 && mins <= 1440) {
+                        onUpdateSettings({ burnAfterMs: Math.round(mins) * 60_000 });
+                      }
+                    }}
+                    className="flex-1 bg-[#0A0F1C] border border-white/10 rounded-lg px-2.5 py-1.5 text-xs text-white placeholder:text-slate-500 outline-none disabled:opacity-40"
+                  />
+                  <span className="text-[11px] text-slate-400">min</span>
+                </div>
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-xs font-medium text-white">Host Only Playback Controls</p>
@@ -258,6 +379,18 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                 checked={settings.autoCatchUpSync}
                 disabled={!isHost}
                 onChange={(v) => onUpdateSettings({ autoCatchUpSync: v })}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium text-white">Auto-Pause on Peer Buffer</p>
+                <p className="text-[11px] text-slate-400">Pause room briefly if someone stalls</p>
+              </div>
+              <ToggleSwitch
+                checked={Boolean(settings.autoPauseOnBuffer)}
+                disabled={!isHost}
+                onChange={(v) => onUpdateSettings({ autoPauseOnBuffer: v })}
               />
             </div>
 

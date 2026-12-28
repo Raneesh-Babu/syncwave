@@ -26,6 +26,7 @@ export interface PeerConnection {
   isReady: boolean;
   voiceActive: boolean;
   isMuted: boolean;
+  inChat: boolean;
   joinedAt: number;
   msgTimestamps: number[];
 }
@@ -103,6 +104,7 @@ export class RoomManager {
     maxViewers?: number | null;
     hostOnlyControls?: boolean;
     startInLobby?: boolean;
+    chatOnly?: boolean;
     sourceType?: MediaSourceType;
     sourceUrl?: string;
     sourceTitle?: string;
@@ -138,8 +140,10 @@ export class RoomManager {
           typeof params.maxViewers === 'number' && Number.isFinite(params.maxViewers) && params.maxViewers >= 1
             ? Math.floor(params.maxViewers)
             : null,
-        burnAfterMs: null,
+        burnAfterMs: params.chatOnly ? 24 * 3600_000 : null,
         autoCatchUpSync: true,
+        autoPauseOnBuffer: false,
+        roomMode: params.chatOnly ? 'chat' : 'watch',
         chatEnabled: true,
         syncSubtitles: true,
         blockSpoilers: true,
@@ -257,6 +261,7 @@ export class RoomManager {
       isReady: false,
       voiceActive: false,
       isMuted: true,
+      inChat: true,
       joinedAt: Date.now(),
       msgTimestamps: [],
     };
@@ -320,6 +325,7 @@ export class RoomManager {
       isReady: p.isReady,
       voiceActive: p.voiceActive,
       isMuted: p.isMuted,
+      inChat: p.inChat,
       joinedAt: p.joinedAt,
     }));
   }

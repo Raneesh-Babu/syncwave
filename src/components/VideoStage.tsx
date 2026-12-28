@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { PlaybackState, SubtitleTrackPayload, SyncStatus } from '../../shared/protocol.ts';
 import { extractYouTubeVideoId } from '../lib/mediaUtils.ts';
-import { srtToVtt } from '../lib/subtitleUtils.ts';
+import { srtToVtt, shiftVttTimestamps } from '../lib/subtitleUtils.ts';
 import {
   ClockSyncTracker,
   computeTargetPosition,
@@ -117,6 +117,8 @@ interface VideoStageProps {
   floatingReactions: FloatingReaction[];
   floatingChatToasts?: FloatingChatToast[];
   recentMessages: DecryptedChatItem[];
+  bufferingPeerNames?: string[];
+  isSomeoneSpeaking?: boolean;
   onLocalFileSelected: (file: File) => void;
   onSubtitleSelected: (track: SubtitleTrackPayload | null) => void;
   onPlaybackAction: (action: 'play' | 'pause' | 'seek' | 'rate', position: number, playbackRate?: number) => void;
@@ -135,6 +137,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   floatingReactions,
   floatingChatToasts = [],
   recentMessages,
+  bufferingPeerNames = [],
+  isSomeoneSpeaking = false,
   onLocalFileSelected,
   onSubtitleSelected,
   onPlaybackAction,
@@ -149,6 +153,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const hlsRef = useRef<Hls | null>(null);
 
   const suppressUntilRef = useRef<number>(0);
+  const ignorePlayUntilRef = useRef<number>(0);
+  const ignorePauseUntilRef = useRef<number>(0);
+  const ignoreSeekUntilRef = useRef<number>(0);
+  const lastYtPosRef = useRef<number>(0);
   const lastAutoSeekAtRef = useRef<number>(0);
   const lastUserActionAtRef = useRef<number>(0);
   const isBufferingRef = useRef<boolean>(false);
@@ -166,6 +174,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [fsChatDraft, setFsChatDraft] = useState('');
   const [muteReactions, setMuteReactions] = useState(false);
   const [subtitleBlobUrl, setSubtitleBlobUrl] = useState<string | null>(null);
+  const [subtitleOffsetSec, setSubtitleOffsetSec] = useState<number>(0);
+  const [subtitleSize, setSubtitleSize] = useState<'sm' | 'md' | 'lg'>('md');
+  const [hlsLevels, setHlsLevels] = useState<{ index: number; label: string }[]>([]);
+  const [selectedHlsLevel, setSelectedHlsLevel] = useState<number>(-1);
 
   // Draggable, resizable PiP state + 2s auto-hide controls
   const [pipPos, setPipPos] = useState<{ x: number; y: number } | null>(null);
@@ -181,20 +193,50 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   } | null>(null);
 
   const suppressOutgoing = (ms = 650) => {
-    suppressUntilRef.current = Date.now() + ms;
+    const until = Date.now() + ms;
+    suppressUntilRef.current = until;
+    ignorePlayUntilRef.current = Math.max(ignorePlayUntilRef.current, until);
+    ignorePauseUntilRef.current = Math.max(ignorePauseUntilRef.current, until);
+    ignoreSeekUntilRef.current = Math.max(ignoreSeekUntilRef.current, until);
+  };
+  const suppressPlay = (ms = 450) => {
+    ignorePlayUntilRef.current = Math.max(ignorePlayUntilRef.current, Date.now() + ms);
+  };
+  const suppressPause = (ms = 450) => {
+    ignorePauseUntilRef.current = Math.max(ignorePauseUntilRef.current, Date.now() + ms);
+  };
+  const suppressSeek = (ms = 550) => {
+    ignoreSeekUntilRef.current = Math.max(ignoreSeekUntilRef.current, Date.now() + ms);
   };
 
-  // Convert subtitleTrack VTT text to a Blob URL for HTML5 <track>
+  // Convert subtitleTrack VTT text (with optional delay offset) to a Blob URL for HTML5 <track>
   useEffect(() => {
     if (!subtitleTrack) {
       setSubtitleBlobUrl(null);
       return;
     }
-    const blob = new Blob([subtitleTrack.vttText], { type: 'text/vtt' });
+    const shifted = shiftVttTimestamps(subtitleTrack.vttText, subtitleOffsetSec);
+    const blob = new Blob([shifted], { type: 'text/vtt' });
     const url = URL.createObjectURL(blob);
     setSubtitleBlobUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [subtitleTrack]);
+  }, [subtitleTrack, subtitleOffsetSec]);
+
+  // Voice auto-ducking: gently lower video volume while someone is speaking in voice
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) {
+      video.volume = isSomeoneSpeaking ? 0.45 : 1.0;
+    }
+    const player = ytPlayerRef.current as (YTPlayer & { setVolume?: (v: number) => void }) | null;
+    if (player?.setVolume && ytReady) {
+      try {
+        player.setVolume(isSomeoneSpeaking ? 45 : 100);
+      } catch {
+        // ignore if YT iframe not ready
+      }
+    }
+  }, [isSomeoneSpeaking, ytReady]);
 
   // Listen for Picture-in-Picture & Fullscreen state changes
   useEffect(() => {
@@ -300,32 +342,43 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               onVideoEnded();
               return;
             }
-            if (Date.now() < suppressUntilRef.current) return;
             const state = playbackStateRef.current;
             const currentPos = e.target.getCurrentTime();
+            const expectedPos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
 
             if (e.data === YTState.PLAYING) {
+              if (Date.now() < ignorePlayUntilRef.current) {
+                lastYtPosRef.current = currentPos;
+                return;
+              }
               if (!canControl) {
                 if (!state.isPlaying) {
-                  suppressOutgoing(1000);
+                  suppressPause(600);
                   e.target.pauseVideo();
                 }
                 return;
               }
               if (!state.isPlaying) {
                 lastUserActionAtRef.current = Date.now();
+                lastYtPosRef.current = currentPos;
                 onPlaybackAction('play', currentPos);
+              } else if (Date.now() > ignoreSeekUntilRef.current && Math.abs(currentPos - expectedPos) > 1.5) {
+                lastUserActionAtRef.current = Date.now();
+                lastYtPosRef.current = currentPos;
+                onPlaybackAction('seek', currentPos);
               }
             } else if (e.data === YTState.PAUSED) {
+              if (Date.now() < ignorePauseUntilRef.current) return;
               if (!canControl) {
                 if (state.isPlaying) {
-                  suppressOutgoing(1000);
+                  suppressPlay(600);
                   e.target.playVideo();
                 }
                 return;
               }
               if (state.isPlaying) {
                 lastUserActionAtRef.current = Date.now();
+                lastYtPosRef.current = currentPos;
                 onPlaybackAction('pause', currentPos);
               }
             }
@@ -348,6 +401,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       hlsRef.current.destroy();
       hlsRef.current = null;
     }
+    setHlsLevels([]);
+    setSelectedHlsLevel(-1);
     setMediaError(null);
     setGdriveFallbackPreview(false);
     setShowGdriveBanner(true);
@@ -395,6 +450,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         });
         hls.loadSource(playbackState.sourceUrl);
         hls.attachMedia(video);
+        hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+          const levels = (data.levels || []).map((lvl, idx) => ({
+            index: idx,
+            label: lvl.height ? `${lvl.height}p` : `${Math.round((lvl.bitrate || 0) / 1000)}k`,
+          }));
+          setHlsLevels(levels);
+        });
         hls.on(Hls.Events.ERROR, (_evt, data) => {
           if (data.fatal) {
             setMediaError('Failed to load HLS stream. Check URL or CORS headers.');
@@ -417,26 +479,62 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     }
   }, [playbackState.sourceType, playbackState.sourceUrl, localFileUrl]);
 
+  // 2b. YouTube scrub/forward watcher (YT IFrame API has no onSeeked event)
+  useEffect(() => {
+    if (playbackState.sourceType !== 'youtube' || !ytReady) return;
+    const player = ytPlayerRef.current;
+    if (!player) return;
+    lastYtPosRef.current = player.getCurrentTime?.() ?? 0;
+
+    const timer = setInterval(() => {
+      const state = playbackStateRef.current;
+      if (state.sourceType !== 'youtube' || !ytPlayerRef.current) return;
+      const cur = ytPlayerRef.current.getCurrentTime?.() ?? 0;
+      const prev = lastYtPosRef.current;
+      lastYtPosRef.current = cur;
+
+      if (!canControl || Date.now() < ignoreSeekUntilRef.current) return;
+      // Normal 400ms advance is ~0.4s * rate; > 1.6s jump means user scrubbed/forwarded
+      const expectedStep = state.isPlaying ? 0.4 * (state.playbackRate || 1) : 0;
+      if (Math.abs(cur - prev - expectedStep) > 1.5) {
+        const expectedPos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
+        if (Math.abs(cur - expectedPos) > 1.2) {
+          lastUserActionAtRef.current = Date.now();
+          onPlaybackAction('seek', cur);
+        }
+      }
+    }, 400);
+
+    return () => clearInterval(timer);
+  }, [playbackState.sourceType, ytReady, canControl, clockSync, onPlaybackAction]);
+
   // 3. Immediate sync when authoritative playbackState changes
   useEffect(() => {
     const targetPos = computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
-    const justActedLocally = Date.now() - lastUserActionAtRef.current < 2500;
 
     if (playbackState.sourceType === 'youtube' && ytPlayerRef.current && ytReady) {
       const player = ytPlayerRef.current;
-      suppressOutgoing(1600);
       const localPos = player.getCurrentTime();
-      if (!justActedLocally && Math.abs(localPos - targetPos) > 1.8) {
+      if (Math.abs(localPos - targetPos) > 0.8) {
+        suppressSeek(700);
         lastAutoSeekAtRef.current = Date.now();
+        lastYtPosRef.current = targetPos;
         player.seekTo(targetPos, true);
       }
       if (playbackState.playbackRate) {
         player.setPlaybackRate(playbackState.playbackRate);
       }
+      const ytState = player.getPlayerState?.();
       if (playbackState.isPlaying) {
-        player.playVideo();
+        if (ytState !== window.YT?.PlayerState.PLAYING) {
+          suppressPlay(550);
+          player.playVideo();
+        }
       } else {
-        player.pauseVideo();
+        if (ytState !== window.YT?.PlayerState.PAUSED && ytState !== window.YT?.PlayerState.CUED) {
+          suppressPause(550);
+          player.pauseVideo();
+        }
       }
       return;
     }
@@ -451,17 +549,19 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       return;
     }
 
-    suppressOutgoing(1600);
-    if (!justActedLocally && video.readyState >= 1 && Math.abs(video.currentTime - targetPos) > 1.8 && Number.isFinite(targetPos)) {
+    if (video.readyState >= 1 && Math.abs(video.currentTime - targetPos) > 0.8 && Number.isFinite(targetPos)) {
+      suppressSeek(650);
       lastAutoSeekAtRef.current = Date.now();
       video.currentTime = targetPos;
     }
     video.playbackRate = playbackState.playbackRate || 1;
     if (playbackState.isPlaying) {
       if (video.paused) {
+        suppressPlay(500);
         video.play().catch(() => {});
       }
     } else if (!video.paused) {
+      suppressPause(500);
       video.pause();
     }
   }, [
@@ -486,7 +586,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       }
 
       const now = Date.now();
-      if (now - lastUserActionAtRef.current < 2500) {
+      if (now - lastUserActionAtRef.current < 1200) {
         return;
       }
       const targetPos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
@@ -537,6 +637,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         return;
       }
 
+      if (!state.isPlaying && !video.paused) {
+        suppressPause(450);
+        video.pause();
+      } else if (state.isPlaying && video.paused) {
+        suppressPlay(450);
+        video.play().catch(() => {});
+      }
+
       const correction = evaluateSyncCorrection(
         video.currentTime,
         targetPos,
@@ -581,13 +689,31 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (e.code === 'Space') {
         e.preventDefault();
         if (!canControl) return;
+        const nextPlaying = !state.isPlaying;
         const pos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
-        onPlaybackAction(state.isPlaying ? 'pause' : 'play', pos);
+        lastUserActionAtRef.current = Date.now();
+        if (state.sourceType === 'youtube' && ytPlayerRef.current) {
+          if (nextPlaying) { suppressPlay(550); ytPlayerRef.current.playVideo(); }
+          else { suppressPause(550); ytPlayerRef.current.pauseVideo(); }
+        } else if (videoRef.current) {
+          if (nextPlaying) { suppressPlay(500); videoRef.current.play().catch(() => {}); }
+          else { suppressPause(500); videoRef.current.pause(); }
+        }
+        onPlaybackAction(nextPlaying ? 'play' : 'pause', pos);
       } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
         if (!canControl) return;
         e.preventDefault();
         const delta = e.code === 'ArrowRight' ? 5 : -5;
         const pos = Math.max(0, computeTargetPosition(state, clockSync.getEstimatedServerNow()) + delta);
+        lastUserActionAtRef.current = Date.now();
+        if (state.sourceType === 'youtube' && ytPlayerRef.current) {
+          suppressSeek(700);
+          lastYtPosRef.current = pos;
+          ytPlayerRef.current.seekTo(pos, true);
+        } else if (videoRef.current) {
+          suppressSeek(650);
+          videoRef.current.currentTime = pos;
+        }
         onPlaybackAction('seek', pos);
       } else if (e.key.toLowerCase() === 'm') {
         const video = videoRef.current;
@@ -611,10 +737,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   // HTML5 Video event handlers
   const handleHtml5Play = () => {
     const video = videoRef.current;
-    if (!video || Date.now() < suppressUntilRef.current || video.readyState < 2) return;
+    if (!video || Date.now() < ignorePlayUntilRef.current || video.readyState < 2) return;
     if (!canControl) {
       if (!playbackStateRef.current.isPlaying) {
-        suppressOutgoing(800);
+        suppressPause(600);
         video.pause();
       }
       return;
@@ -627,10 +753,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   const handleHtml5Pause = () => {
     const video = videoRef.current;
-    if (!video || Date.now() < suppressUntilRef.current || video.seeking || video.readyState < 2) return;
+    if (!video || Date.now() < ignorePauseUntilRef.current || video.seeking || video.readyState < 2) return;
     if (!canControl) {
       if (playbackStateRef.current.isPlaying) {
-        suppressOutgoing(800);
+        suppressPlay(600);
         video.play().catch(() => {});
       }
       return;
@@ -643,16 +769,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   const handleHtml5Seeked = () => {
     const video = videoRef.current;
-    if (!video || Date.now() < suppressUntilRef.current || video.readyState < 2) return;
+    if (!video || Date.now() < ignoreSeekUntilRef.current || video.readyState < 2) return;
     const expectedPos = computeTargetPosition(playbackStateRef.current, clockSync.getEstimatedServerNow());
     if (!canControl) {
-      suppressOutgoing(800);
+      suppressSeek(600);
       video.currentTime = expectedPos;
       return;
     }
-    if (Math.abs(video.currentTime - expectedPos) > 1.2) {
+    if (Math.abs(video.currentTime - expectedPos) > 0.5) {
       lastUserActionAtRef.current = Date.now();
       onPlaybackAction('seek', video.currentTime);
+    }
+    if (video.paused && playbackStateRef.current.isPlaying) {
+      lastUserActionAtRef.current = Date.now();
+      onPlaybackAction('pause', video.currentTime);
     }
   };
 
@@ -969,11 +1099,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               const state = playbackStateRef.current;
               const target = computeTargetPosition(state, clockSync.getEstimatedServerNow());
               if (Math.abs(v.currentTime - target) > 1.0 && Number.isFinite(target)) {
-                suppressOutgoing(1200);
+                suppressSeek(650);
                 v.currentTime = target;
               }
               if (state.isPlaying && v.paused) {
-                suppressOutgoing(1200);
+                suppressPlay(500);
                 v.play().catch(() => {});
               }
             }}
@@ -1003,17 +1133,29 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               }
             }}
           >
-            {subtitleBlobUrl && (
-              <track
-                kind="subtitles"
-                src={subtitleBlobUrl}
-                srcLang="en"
-                label={subtitleTrack?.name || 'Subtitles'}
-                default
-              />
-            )}
+          {subtitleBlobUrl && (
+            <track
+              kind="subtitles"
+              src={subtitleBlobUrl}
+              srcLang="en"
+              label={subtitleTrack?.name || 'Subtitles'}
+              default
+            />
+          )}
           </video>
         )}
+
+      {/* Dynamic Subtitle Font Size */}
+      {subtitleBlobUrl && (
+        <style>{`video::cue { font-size: ${subtitleSize === 'sm' ? '0.85rem' : subtitleSize === 'lg' ? '1.35rem' : '1.05rem'}; }`}</style>
+      )}
+
+      {/* Adaptive Peer Buffering Pill */}
+      {bufferingPeerNames.length > 0 && (
+        <div className="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[11px] font-medium backdrop-blur-md">
+          {bufferingPeerNames[0]} {bufferingPeerNames.length > 1 ? `+${bufferingPeerNames.length - 1}` : ''} buffering…
+        </div>
+      )}
 
       {/* Local File Match Prompt for Peers */}
       {needsLocalFile && (
@@ -1085,7 +1227,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               title="Load .srt or .vtt subtitles for the room"
             >
               <Captions className="w-3.5 h-3.5" />
-              {subtitleTrack ? 'Subtitles On' : 'CC'}
+              {subtitleTrack ? 'CC On' : 'CC'}
               <input
                 type="file"
                 accept=".srt,.vtt"
@@ -1094,12 +1236,61 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   const file = e.target.files?.[0];
                   if (file) {
                     const text = await file.text();
+                    setSubtitleOffsetSec(0);
                     onSubtitleSelected({ name: file.name, vttText: srtToVtt(text) });
                   }
                   e.target.value = '';
                 }}
               />
             </label>
+          )}
+
+          {playbackState.sourceType !== 'youtube' && subtitleTrack && (
+            <div className="flex items-center gap-1 px-1.5 py-1 rounded-xl border bg-black/70 border-white/15 text-[10px] font-mono text-slate-200 backdrop-blur-md">
+              <button
+                type="button"
+                onClick={() => setSubtitleOffsetSec((v) => Math.max(-5, Number((v - 0.5).toFixed(1))))}
+                className="px-1 hover:text-cyan-300"
+                title="Delay subtitles -0.5s"
+              >
+                -0.5s
+              </button>
+              <span className="text-emerald-300">{subtitleOffsetSec >= 0 ? `+${subtitleOffsetSec}s` : `${subtitleOffsetSec}s`}</span>
+              <button
+                type="button"
+                onClick={() => setSubtitleOffsetSec((v) => Math.min(5, Number((v + 0.5).toFixed(1))))}
+                className="px-1 hover:text-cyan-300"
+                title="Advance subtitles +0.5s"
+              >
+                +0.5s
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubtitleSize((s) => (s === 'sm' ? 'md' : s === 'md' ? 'lg' : 'sm'))}
+                className="ml-1 px-1 border-l border-white/15 hover:text-cyan-300"
+                title="Subtitle font size"
+              >
+                {subtitleSize.toUpperCase()}
+              </button>
+            </div>
+          )}
+
+          {playbackState.sourceType === 'hls' && hlsLevels.length > 1 && (
+            <select
+              value={selectedHlsLevel}
+              onChange={(e) => {
+                const lvl = Number(e.target.value);
+                setSelectedHlsLevel(lvl);
+                if (hlsRef.current) hlsRef.current.currentLevel = lvl;
+              }}
+              className="px-2 py-1.5 rounded-xl border bg-black/75 border-white/15 text-[11px] font-mono text-slate-200 backdrop-blur-md outline-none"
+              title="Stream quality"
+            >
+              <option value={-1}>Auto</option>
+              {hlsLevels.map((l) => (
+                <option key={l.index} value={l.index}>{l.label}</option>
+              ))}
+            </select>
           )}
 
           <button
@@ -1165,7 +1356,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               className="px-3 py-1.5 rounded-xl bg-black/75 backdrop-blur-md border border-white/15 text-xs text-white shadow-xl"
             >
               <span className="font-semibold text-[#00E5FF]">{t.senderName}: </span>
-              <span className="text-slate-100 break-words">{t.text}</span>
+              <span className="!text-white break-words" style={{ color: '#FFFFFF' }}>{t.text}</span>
             </div>
           ))}
         </div>

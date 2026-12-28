@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bookmark,
   ChevronLeft,
   Columns2,
   Crown,
@@ -10,11 +11,13 @@ import {
   LogOut,
   MonitorPlay,
   Moon,
+  PhoneCall,
   Plus,
   RefreshCw,
   Settings,
   Sliders,
   Sun,
+  Video,
 } from 'lucide-react';
 import type {
   ClientMessage,
@@ -133,6 +136,17 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [privateVoiceMode, setPrivateVoiceMode] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<'off' | 'connecting' | 'connected' | 'blocked'>('off');
+  const [speakingPeerIds, setSpeakingPeerIds] = useState<Set<string>>(() => new Set());
+  const [typingPeers, setTypingPeers] = useState<
+    Map<string, { name: string; action: 'typing' | 'recording' | 'media' }>
+  >(() => new Map());
+  const typingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const [isBookmarked, setIsBookmarked] = useState(false);
+  const p2pPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const p2pChannelsRef = useRef<Map<string, RTCDataChannel>>(new Map());
+  const p2pPendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const playbackStateRef = useRef<PlaybackState>(playbackState);
+  playbackStateRef.current = playbackState;
   const [showMobileMediaBar, setShowMobileMediaBar] = useState(false);
   const [isKeyboardOpen, setIsKeyboardOpen] = useState(false);
   const [viewportStyle, setViewportStyle] = useState<React.CSSProperties | undefined>(undefined);
@@ -384,6 +398,21 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               setParticipants(msg.participants);
               setQueue(msg.queue);
               setSubtitleTrack(msg.subtitleTrack);
+              if (msg.settings.roomMode !== 'chat') {
+                try {
+                  localStorage.setItem(
+                    'syncwave:lastRoom',
+                    JSON.stringify({
+                      roomId,
+                      roomName: msg.roomName,
+                      secret: secret || undefined,
+                      joinedAt: Date.now(),
+                    }),
+                  );
+                } catch {
+                  // ignore storage quota errors
+                }
+              }
               break;
             }
 
@@ -395,6 +424,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
             case 'room:error': {
               if (['NOT_FOUND', 'UNAUTHORIZED', 'LOCKED', 'FULL'].includes(msg.code)) {
+                localStorage.removeItem('syncwave:lastRoom');
                 shouldReconnect = false;
                 roomKeyRef.current = null;
                 setMessages([]);
@@ -411,6 +441,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             }
 
             case 'room:kicked': {
+              localStorage.removeItem('syncwave:lastRoom');
               shouldReconnect = false;
               roomKeyRef.current = null;
               setMessages([]);
@@ -424,6 +455,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             }
 
             case 'room:ended': {
+              localStorage.removeItem('syncwave:lastRoom');
               shouldReconnect = false;
               roomKeyRef.current = null;
               setMessages([]);
@@ -447,6 +479,25 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               setHostId(msg.hostId);
               setPartyStarted(msg.partyStarted);
               setSettings(msg.settings);
+
+              // Prune typing state for disconnected peers
+              const presentIds = new Set(msg.participants.map((p) => p.id));
+              setTypingPeers((prev) => {
+                let changed = false;
+                const next = new Map(prev);
+                for (const id of next.keys()) {
+                  if (!presentIds.has(id)) {
+                    next.delete(id);
+                    changed = true;
+                    const t = typingTimersRef.current.get(id);
+                    if (t) {
+                      clearTimeout(t);
+                      typingTimersRef.current.delete(id);
+                    }
+                  }
+                }
+                return changed ? next : prev;
+              });
 
               // Clean up voice peer connections for users who left voice or left the room
               const activeVoiceIds = new Set(
@@ -519,6 +570,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                     );
                   }
                 }
+                const isSenderViewOnce =
+                  msg.envelope.senderId === myIdRef.current && Boolean(payload.viewOnce);
                 setMessages((prev) => [
                   ...prev.slice(-199),
                   {
@@ -527,8 +580,13 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                     senderId: msg.envelope.senderId,
                     senderName: msg.envelope.senderName,
                     text: payload.text,
-                    imageDataUrl: payload.imageDataUrl,
+                    imageDataUrl: isSenderViewOnce ? undefined : payload.imageDataUrl,
                     imageName: payload.imageName,
+                    mediaType: payload.mediaType,
+                    mediaDataUrl: isSenderViewOnce ? undefined : payload.mediaDataUrl,
+                    mediaName: payload.mediaName,
+                    viewOnce: payload.viewOnce,
+                    replyTo: payload.replyTo,
                     timestamp: msg.envelope.timestamp,
                     verifiedE2ee: true,
                   },
@@ -543,6 +601,176 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                     timestamp: msg.envelope.timestamp,
                   },
                 ]);
+              }
+              break;
+            }
+
+            case 'chat:typing': {
+              const { senderId, senderName, isTyping, action } = msg;
+              const existingTimer = typingTimersRef.current.get(senderId);
+              if (existingTimer) {
+                clearTimeout(existingTimer);
+                typingTimersRef.current.delete(senderId);
+              }
+              setTypingPeers((prev) => {
+                const next = new Map(prev);
+                if (isTyping) {
+                  next.set(senderId, { name: senderName, action: action || 'typing' });
+                } else {
+                  next.delete(senderId);
+                }
+                return next;
+              });
+              if (isTyping) {
+                const timer = setTimeout(() => {
+                  setTypingPeers((prev) => {
+                    const next = new Map(prev);
+                    next.delete(senderId);
+                    return next;
+                  });
+                  typingTimersRef.current.delete(senderId);
+                }, 4000);
+                typingTimersRef.current.set(senderId, timer);
+              }
+              break;
+            }
+
+            case 'chat:delete': {
+              setMessages((prev) => prev.filter((m) => m.id !== msg.msgId));
+              break;
+            }
+
+            case 'chat:clear': {
+              setMessages([]);
+              break;
+            }
+
+            case 'chat:media-opened': {
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (m.id !== msg.msgId) return m;
+                  const watched = new Set(m.watchedBy ?? []);
+                  watched.add(msg.viewerName);
+                  return { ...m, watchedBy: Array.from(watched) };
+                }),
+              );
+              break;
+            }
+
+            case 'chat:seen': {
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (m.id !== msg.msgId) return m;
+                  const seen = new Set(m.seenBy ?? []);
+                  seen.add(msg.viewerName);
+                  return { ...m, seenBy: Array.from(seen) };
+                }),
+              );
+              break;
+            }
+
+            case 'p2p:signal': {
+              const { fromId, signal } = msg;
+              const flushP2pIce = async (pc: RTCPeerConnection) => {
+                const queued = p2pPendingIceRef.current.get(fromId);
+                if (!queued?.length) return;
+                p2pPendingIceRef.current.delete(fromId);
+                for (const cand of queued) {
+                  try {
+                    await pc.addIceCandidate(new RTCIceCandidate(cand));
+                  } catch {
+                    // ignore stale candidate
+                  }
+                }
+              };
+
+              let pc = p2pPeersRef.current.get(fromId);
+              if (pc && (pc.connectionState === 'failed' || pc.connectionState === 'closed')) {
+                pc.close();
+                p2pPeersRef.current.delete(fromId);
+                p2pChannelsRef.current.delete(fromId);
+                pc = undefined;
+              }
+              if (!pc) {
+                pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+                p2pPeersRef.current.set(fromId, pc);
+                pc.onicecandidate = (ev) => {
+                  if (ev.candidate) {
+                    sendWs({
+                      type: 'p2p:signal',
+                      targetId: fromId,
+                      signal: { kind: 'ice-candidate', candidate: ev.candidate.toJSON() },
+                    });
+                  }
+                };
+                pc.ondatachannel = (ev) => {
+                  const ch = ev.channel;
+                  p2pChannelsRef.current.set(fromId, ch);
+                  ch.onmessage = (mEv) => {
+                    try {
+                      const data = JSON.parse(String(mEv.data));
+                      if (data?.type === 'p2p:playback' && typeof data.updatedAtServerTime === 'number') {
+                        setPlaybackState((prev) => {
+                          if (data.updatedAtServerTime <= prev.updatedAtServerTime) return prev;
+                          return {
+                            ...prev,
+                            basePosition: data.position,
+                            isPlaying:
+                              data.action === 'play'
+                                ? true
+                                : data.action === 'pause'
+                                  ? false
+                                  : prev.isPlaying,
+                            playbackRate:
+                              data.action === 'rate' && data.playbackRate
+                                ? data.playbackRate
+                                : prev.playbackRate,
+                            updatedAtServerTime: data.updatedAtServerTime,
+                          };
+                        });
+                      }
+                    } catch {
+                      // ignore malformed P2P message
+                    }
+                  };
+                  ch.onclose = () => {
+                    p2pChannelsRef.current.delete(fromId);
+                  };
+                };
+              }
+
+              if (signal.kind === 'offer' && signal.sdp) {
+                if (pc.signalingState !== 'stable') {
+                  if (myIdRef.current && myIdRef.current < fromId) {
+                    // Impolite peer ignores colliding offer
+                    break;
+                  }
+                  await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+                }
+                await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+                await flushP2pIce(pc);
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                sendWs({
+                  type: 'p2p:signal',
+                  targetId: fromId,
+                  signal: { kind: 'answer', sdp: answer },
+                });
+              } else if (signal.kind === 'answer' && signal.sdp) {
+                await pc.setRemoteDescription(new RTCSessionDescription(signal.sdp));
+                await flushP2pIce(pc);
+              } else if (signal.kind === 'ice-candidate' && signal.candidate) {
+                if (pc.remoteDescription) {
+                  try {
+                    await pc.addIceCandidate(new RTCIceCandidate(signal.candidate));
+                  } catch {
+                    // ignore
+                  }
+                } else {
+                  const arr = p2pPendingIceRef.current.get(fromId) ?? [];
+                  arr.push(signal.candidate);
+                  p2pPendingIceRef.current.set(fromId, arr);
+                }
               }
               break;
             }
@@ -630,9 +858,38 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     const timer = setInterval(() => {
       const cutoff = Date.now() - burnMs;
       setMessages((prev) => prev.filter((m) => m.timestamp >= cutoff));
-    }, 5000);
+    }, 2000);
     return () => clearInterval(timer);
   }, [settings.burnAfterMs]);
+
+  // Emit Seen Receipt for latest visible incoming chat message
+  const lastSeenSentIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!connected || !myId) return;
+    const emitSeen = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (settings.roomMode !== 'chat' && activeChatTabRef.current !== 'chat') return;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (m.kind === 'chat' && m.senderId && m.senderId !== myId) {
+          if (lastSeenSentIdRef.current !== m.id) {
+            lastSeenSentIdRef.current = m.id;
+            sendWs({ type: 'chat:seen', msgId: m.id });
+          }
+          break;
+        }
+      }
+    };
+    emitSeen();
+    document.addEventListener('visibilitychange', emitSeen);
+    window.addEventListener('focus', emitSeen);
+    window.addEventListener('pointerdown', emitSeen);
+    return () => {
+      document.removeEventListener('visibilitychange', emitSeen);
+      window.removeEventListener('focus', emitSeen);
+      window.removeEventListener('pointerdown', emitSeen);
+    };
+  }, [connected, myId, messages, settings.roomMode, sendWs]);
 
   // Periodic heartbeat
   useEffect(() => {
@@ -648,6 +905,228 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     }, 2500);
     return () => clearInterval(id);
   }, [connected, myId, rttMs, driftMs, syncStatus, localFileMatchTag, sendWs]);
+
+  // Direct Phone-to-Phone (WebRTC DataChannel) mesh for 15-30ms sync commands
+  useEffect(() => {
+    if (!connected || !myId) return;
+    const activeIds = new Set(participants.map((p) => p.id).filter((id) => id !== myId));
+
+    for (const [pid, pc] of p2pPeersRef.current.entries()) {
+      if (!activeIds.has(pid)) {
+        pc.close();
+        p2pPeersRef.current.delete(pid);
+        p2pChannelsRef.current.delete(pid);
+      }
+    }
+
+    for (const pid of activeIds) {
+      if (myId < pid && !p2pPeersRef.current.has(pid)) {
+        const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+        p2pPeersRef.current.set(pid, pc);
+        const ch = pc.createDataChannel('sync', { ordered: true });
+        p2pChannelsRef.current.set(pid, ch);
+        ch.onmessage = (mEv) => {
+          try {
+            const data = JSON.parse(String(mEv.data));
+            if (data?.type === 'p2p:playback' && typeof data.updatedAtServerTime === 'number') {
+              setPlaybackState((prev) => {
+                if (data.updatedAtServerTime <= prev.updatedAtServerTime) return prev;
+                return {
+                  ...prev,
+                  basePosition: data.position,
+                  isPlaying: data.action === 'play' ? true : data.action === 'pause' ? false : prev.isPlaying,
+                  playbackRate: data.action === 'rate' && data.playbackRate ? data.playbackRate : prev.playbackRate,
+                  updatedAtServerTime: data.updatedAtServerTime,
+                };
+              });
+            }
+          } catch {
+            // ignore
+          }
+        };
+        ch.onclose = () => {
+          p2pChannelsRef.current.delete(pid);
+        };
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate) {
+            sendWs({
+              type: 'p2p:signal',
+              targetId: pid,
+              signal: { kind: 'ice-candidate', candidate: ev.candidate.toJSON() },
+            });
+          }
+        };
+        pc.createOffer()
+          .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+          .then((offer) => {
+            sendWs({ type: 'p2p:signal', targetId: pid, signal: { kind: 'offer', sdp: offer } });
+          })
+          .catch(() => {});
+      }
+    }
+  }, [connected, myId, participants, sendWs]);
+
+  // Cleanup P2P connections on unmount
+  useEffect(() => {
+    return () => {
+      for (const pc of p2pPeersRef.current.values()) {
+        pc.close();
+      }
+      p2pPeersRef.current.clear();
+      p2pChannelsRef.current.clear();
+      for (const t of typingTimersRef.current.values()) {
+        clearTimeout(t);
+      }
+      typingTimersRef.current.clear();
+    };
+  }, []);
+
+  // Instant Re-Sync & In-Chat Presence on App/Tab Return (visibilitychange)
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!connected) return;
+      const visible = document.visibilityState === 'visible';
+      sendWs({ type: 'chat:presence', inChat: visible });
+      if (!visible) return;
+      for (let i = 0; i < 3; i++) {
+        setTimeout(() => {
+          sendWs({ type: 'sync:ping', t0: performance.now() });
+        }, i * 120);
+      }
+      const st = playbackStateRef.current;
+      if (st.isPlaying) {
+        const nowServer = clockSync.getEstimatedServerNow();
+        const pos = computeTargetPosition(st, nowServer);
+        setPlaybackState((prev) => ({
+          ...prev,
+          basePosition: pos,
+          updatedAtServerTime: nowServer,
+        }));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [connected, clockSync, sendWs]);
+
+  // Voice Activity Detection for speaking avatar rings + video auto-ducking
+  useEffect(() => {
+    if (!voiceJoined && voiceAudioElsRef.current.size === 0) {
+      setSpeakingPeerIds(new Set());
+      return;
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const analysers = new Map<string, { analyser: AnalyserNode; data: Uint8Array<ArrayBuffer> }>();
+
+    const attachStream = (id: string, stream: MediaStream) => {
+      if (analysers.has(id) || stream.getAudioTracks().length === 0) return;
+      try {
+        const src = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        src.connect(analyser);
+        analysers.set(id, { analyser, data: new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount)) });
+      } catch {
+        // ignore unsupported stream
+      }
+    };
+
+    const timer = setInterval(() => {
+      if (voiceStreamRef.current && myId && !voiceMuted) {
+        attachStream(myId, voiceStreamRef.current);
+      }
+      for (const [pid, audio] of voiceAudioElsRef.current.entries()) {
+        if (audio.srcObject instanceof MediaStream) {
+          attachStream(pid, audio.srcObject);
+        }
+      }
+      for (const [id] of analysers.entries()) {
+        if (id !== myId && !voiceAudioElsRef.current.has(id)) {
+          analysers.delete(id);
+        }
+      }
+      const nextSpeaking = new Set<string>();
+      for (const [id, entry] of analysers.entries()) {
+        if (id === myId && voiceMuted) continue;
+        entry.analyser.getByteFrequencyData(entry.data);
+        let sum = 0;
+        for (let i = 0; i < entry.data.length; i++) sum += entry.data[i];
+        const avg = sum / entry.data.length;
+        if (avg > 18) nextSpeaking.add(id);
+      }
+      setSpeakingPeerIds(nextSpeaking);
+    }, 250);
+
+    return () => {
+      clearInterval(timer);
+      ctx.close().catch(() => {});
+    };
+  }, [voiceJoined, voiceMuted, myId, participants.length]);
+
+  // Sync bookmark state with loaded media
+  useEffect(() => {
+    if (!playbackState.sourceUrl) {
+      setIsBookmarked(false);
+      return;
+    }
+    try {
+      const list = JSON.parse(localStorage.getItem('syncwave:watchlist') || '[]') as { sourceUrl: string }[];
+      setIsBookmarked(list.some((x) => x.sourceUrl === playbackState.sourceUrl));
+    } catch {
+      setIsBookmarked(false);
+    }
+  }, [playbackState.sourceUrl]);
+
+  const handleToggleBookmark = () => {
+    if (!playbackState.sourceUrl || playbackState.sourceType === 'local') return;
+    try {
+      const list = JSON.parse(localStorage.getItem('syncwave:watchlist') || '[]') as {
+        sourceType: string;
+        sourceUrl: string;
+        sourceTitle: string;
+        savedAt: number;
+      }[];
+      const exists = list.some((x) => x.sourceUrl === playbackState.sourceUrl);
+      const next = exists
+        ? list.filter((x) => x.sourceUrl !== playbackState.sourceUrl)
+        : [
+            {
+              sourceType: playbackState.sourceType,
+              sourceUrl: playbackState.sourceUrl,
+              sourceTitle: playbackState.sourceTitle,
+              savedAt: Date.now(),
+            },
+            ...list,
+          ].slice(0, 25);
+      localStorage.setItem('syncwave:watchlist', JSON.stringify(next));
+      setIsBookmarked(!exists);
+    } catch {
+      // ignore
+    }
+  };
+
+  const broadcastP2pPlayback = useCallback(
+    (action: 'play' | 'pause' | 'seek' | 'rate', position: number, playbackRate?: number) => {
+      const payload = JSON.stringify({
+        type: 'p2p:playback',
+        action,
+        position,
+        playbackRate,
+        updatedAtServerTime: clockSync.getEstimatedServerNow(),
+      });
+      for (const ch of p2pChannelsRef.current.values()) {
+        if (ch.readyState === 'open') {
+          try {
+            ch.send(payload);
+          } catch {
+            // ignore closed channel
+          }
+        }
+      }
+    },
+    [clockSync],
+  );
 
   useEffect(() => {
     return () => {
@@ -694,15 +1173,29 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     }
   };
 
-  const handleSendChat = async (text: string, image?: { dataUrl: string; name: string }) => {
+  const handleSendChat = async (
+    text: string,
+    media?: {
+      dataUrl: string;
+      name: string;
+      mediaType?: 'image' | 'voice' | 'video';
+      viewOnce?: boolean;
+    },
+    replyTo?: { id: string; senderName: string; textPreview: string },
+  ) => {
     const key = roomKeyRef.current;
     if (!key || !myId) return;
     playSendPing();
     const timestamp = Date.now();
     const { iv, ciphertext } = await encryptChatPayload(key, roomId, myId, timestamp, {
       text,
-      imageDataUrl: image?.dataUrl,
-      imageName: image?.name,
+      imageDataUrl: media?.mediaType === 'image' || !media?.mediaType ? media?.dataUrl : undefined,
+      imageName: media?.mediaType === 'image' || !media?.mediaType ? media?.name : undefined,
+      mediaType: media?.mediaType,
+      mediaDataUrl: media?.dataUrl,
+      mediaName: media?.name,
+      viewOnce: media?.viewOnce,
+      replyTo,
     });
     sendWs({
       type: 'chat:send',
@@ -716,6 +1209,27 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       },
     });
   };
+
+  const handleConsumeViewOnce = useCallback(
+    (msgId: string) => {
+      sendWs({ type: 'chat:media-opened', msgId });
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== msgId) return m;
+          const nextCount = (m.viewCount ?? 0) + 1;
+          const wiped = nextCount >= 2;
+          return {
+            ...m,
+            viewCount: nextCount,
+            imageDataUrl: wiped ? undefined : m.imageDataUrl,
+            mediaDataUrl: wiped ? undefined : m.mediaDataUrl,
+            viewOnceConsumed: wiped,
+          };
+        }),
+      );
+    },
+    [sendWs],
+  );
 
   const applyPrivateAudioRouting = useCallback(async (audio: HTMLAudioElement, isPrivate: boolean) => {
     const audioWithSink = audio as HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> };
@@ -814,16 +1328,39 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   }, [localFileUrl, cleanupVoice]);
 
   const handleLeaveAndWipe = useCallback(() => {
+    localStorage.removeItem('syncwave:lastRoom');
     sendWs({ type: 'room:leave' });
     wipeLocalSessionData();
     wsRef.current?.close();
     onLeave();
   }, [sendWs, wipeLocalSessionData, onLeave]);
 
+  // Ensure browser/mobile Back button cleanly sends room:leave and wipes session
+  useEffect(() => {
+    const onPop = () => {
+      if (!new URLSearchParams(window.location.search).get('room')) {
+        handleLeaveAndWipe();
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [handleLeaveAndWipe]);
+
   const handleCopyInvite = async () => {
     const base = `${window.location.origin}/?room=${encodeURIComponent(roomId)}`;
     const inviteUrl = secret ? `${base}#key=${encodeURIComponent(secret)}` : base;
-    await navigator.clipboard.writeText(inviteUrl);
+    try {
+      await navigator.clipboard.writeText(inviteUrl);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = inviteUrl;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
     setCopiedInvite(true);
     setTimeout(() => setCopiedInvite(false), 2000);
   };
@@ -843,8 +1380,12 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   };
 
   const handleTelemetryUpdate = useCallback((nextDrift: number | null, nextStatus: SyncStatus) => {
-    setDriftMs(nextDrift);
-    setSyncStatus(nextStatus);
+    setDriftMs((prev) =>
+      prev === nextDrift || (prev !== null && nextDrift !== null && Math.abs(prev - nextDrift) < 25)
+        ? prev
+        : nextDrift,
+    );
+    setSyncStatus((prev) => (prev === nextStatus ? prev : nextStatus));
   }, []);
 
   // Screen 2: Party Lobby before Host starts the watch party
@@ -901,75 +1442,207 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   return (
     <div
       style={viewportStyle}
-      className="min-h-screen xl:min-h-screen bg-[#080C16] text-slate-100 flex flex-col overflow-hidden xl:overflow-visible"
+      className={`h-dvh xl:h-auto xl:min-h-screen flex flex-col overflow-hidden xl:overflow-visible ${
+        settings.roomMode === 'chat' && theme === 'light'
+          ? 'bg-white text-slate-900'
+          : 'bg-[#080C16] text-slate-100'
+      }`}
     >
       {/* Top Bar */}
-      <header className="shrink-0 z-40 bg-[#080C16]/95 backdrop-blur-xl border-b border-white/[0.06] px-3 sm:px-4 lg:px-6 py-2 sm:py-3">
+      <header
+        className={`shrink-0 z-40 px-3 sm:px-4 lg:px-6 py-2 sm:py-3 ${
+          settings.roomMode === 'chat' && theme === 'light'
+            ? 'bg-white border-b border-slate-200'
+            : 'bg-[#080C16]/95 backdrop-blur-xl border-b border-white/[0.06]'
+        }`}
+      >
         <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
               onClick={handleLeaveAndWipe}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 shrink-0"
+              className={`p-2 rounded-full shrink-0 ${
+                settings.roomMode === 'chat' && theme === 'light'
+                  ? 'hover:bg-slate-100 text-slate-700'
+                  : 'rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300'
+              }`}
               aria-label="Back"
             >
-              <ChevronLeft className="w-4 h-4" />
+              <ChevronLeft className="w-5 h-5" />
             </button>
+            {settings.roomMode === 'chat' && (
+              <div className="w-9 h-9 rounded-full bg-orange-500/15 border border-orange-400/30 flex items-center justify-center text-sm font-bold text-orange-500 shrink-0">
+                {(roomName[0] || 'P').toUpperCase()}
+              </div>
+            )}
             <div className="min-w-0">
-              <h1 className="text-sm font-bold text-white truncate">
-                🍿 {roomName}
+              <h1
+                className={`text-sm sm:text-base font-bold truncate ${
+                  settings.roomMode === 'chat' && theme === 'light' ? 'text-slate-900' : 'text-white'
+                }`}
+              >
+                {settings.roomMode === 'chat' ? roomName : `🍿 ${roomName}`}
               </h1>
-              <p className="text-[11px] text-slate-400 truncate">
-                Hosted by {hostName} • {roomId}
-              </p>
+              {settings.roomMode !== 'chat' && (
+                <p className="text-[11px] truncate text-slate-400">
+                  Hosted by {hostName} • {roomId}
+                </p>
+              )}
+              {settings.roomMode === 'chat' &&
+                (typingPeers.size > 0 || participants.some((p) => p.id !== myId && p.inChat !== false)) && (
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="w-2 h-2 rounded-full bg-sky-500 animate-pulse shrink-0" />
+                    <span className="text-[11px] font-medium text-sky-500 truncate">
+                      {(() => {
+                        if (typingPeers.size > 0) {
+                          const first = Array.from(typingPeers.values())[0];
+                          const verb =
+                            first.action === 'recording'
+                              ? 'recording voice…'
+                              : first.action === 'media'
+                                ? 'sending media…'
+                                : 'typing…';
+                          return typingPeers.size === 1
+                            ? `${first.name} is ${verb}`
+                            : `${Array.from(typingPeers.values())
+                                .map((v) => v.name)
+                                .join(', ')} are active…`;
+                        }
+                        const names = participants
+                          .filter((p) => p.id !== myId && p.inChat !== false)
+                          .map((p) => p.displayName);
+                        return `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} in chat`;
+                      })()}
+                    </span>
+                  </div>
+                )}
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowMobileMediaBar((v) => !v)}
-              className="xl:hidden px-2.5 py-1.5 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] text-[11px] font-semibold inline-flex items-center gap-1"
-              title="Load Video URL or Local File"
-            >
-              <Link2 className="w-3.5 h-3.5" /> Media
-            </button>
-            <button
-              type="button"
-              onClick={handleForceResync}
-              title="Tap to Resync Playback"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold font-mono transition-colors ${
-                syncStatus === 'synced'
-                  ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300'
-                  : syncStatus === 'drifting' || syncStatus === 'buffering'
-                    ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
-                    : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
-              }`}
-            >
-              <RefreshCw
-                className={`w-3 h-3 ${
-                  syncStatus === 'drifting' || syncStatus === 'buffering' ? 'animate-spin' : ''
-                }`}
-              />
-              <span>{syncStatus === 'no-media' ? 'SYNC' : syncStatus.toUpperCase()}</span>
-              {rttMs !== null && <span className="hidden sm:inline">• {rttMs}ms</span>}
-            </button>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300"
-              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowSettingsModal(true)}
-              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300"
-              title="Room Settings & Sync Diagnostics"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
+            {settings.roomMode === 'chat' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleToggleVoice}
+                  className={`p-2.5 rounded-full transition-colors ${
+                    voiceJoined
+                      ? 'bg-emerald-500 text-white'
+                      : theme === 'light'
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                        : 'bg-white/10 hover:bg-white/15 text-slate-100'
+                  }`}
+                  title={voiceJoined ? 'Leave Voice Call' : 'Start Voice Call'}
+                >
+                  <PhoneCall className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!canControl) return;
+                    setSettings((prev) => ({ ...prev, roomMode: 'watch' }));
+                    if (playbackState.sourceType === 'none') setShowMobileMediaBar(true);
+                    sendWs({ type: 'room:settings', settings: { roomMode: 'watch' } });
+                  }}
+                  disabled={!canControl}
+                  className={`p-2.5 rounded-full disabled:opacity-40 transition-colors ${
+                    theme === 'light'
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      : 'bg-white/10 hover:bg-white/15 text-slate-100'
+                  }`}
+                  title="Watch Movie Together"
+                >
+                  <Video className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(true)}
+                  className={`p-2.5 rounded-full transition-colors ${
+                    theme === 'light'
+                      ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                      : 'bg-white/10 hover:bg-white/15 text-slate-100'
+                  }`}
+                  title="Room Settings"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowMobileMediaBar((v) => !v)}
+                  className="xl:hidden px-2.5 py-1.5 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] text-[11px] font-semibold inline-flex items-center gap-1"
+                  title="Load Video URL or Local File"
+                >
+                  <Link2 className="w-3.5 h-3.5" /> Media
+                </button>
+                <button
+                  type="button"
+                  onClick={handleForceResync}
+                  title="Tap to Resync Playback"
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold font-mono transition-colors ${
+                    syncStatus === 'synced'
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300'
+                      : syncStatus === 'drifting' || syncStatus === 'buffering'
+                        ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
+                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+                  }`}
+                >
+                  <RefreshCw
+                    className={`w-3 h-3 ${
+                      syncStatus === 'drifting' || syncStatus === 'buffering' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>{syncStatus === 'no-media' ? 'SYNC' : syncStatus.toUpperCase()}</span>
+                  {rttMs !== null && <span className="hidden sm:inline">• {rttMs}ms</span>}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!canControl) return;
+                    setSettings((prev) => ({ ...prev, roomMode: 'chat' }));
+                    sendWs({ type: 'room:settings', settings: { roomMode: 'chat' } });
+                  }}
+                  disabled={!canControl}
+                  className="px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/40 text-emerald-300"
+                  title="Switch to Chat-Only mode"
+                >
+                  <MonitorPlay className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Chat Only</span>
+                </button>
+                {playbackState.sourceType !== 'none' && playbackState.sourceType !== 'local' && (
+                  <button
+                    type="button"
+                    onClick={handleToggleBookmark}
+                    className={`p-2 rounded-xl border transition-colors ${
+                      isBookmarked
+                        ? 'bg-amber-500/20 border-amber-400/40 text-amber-300'
+                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
+                    }`}
+                    title={isBookmarked ? 'Saved in Watchlist' : 'Save to Watchlist'}
+                  >
+                    <Bookmark className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300"
+                  title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                >
+                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(true)}
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300"
+                  title="Room Settings & Sync Diagnostics"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -983,15 +1656,18 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         </div>
       )}
 
-      {/* Main Layout: Video pinned on top on mobile (keyboard-safe), Chat fills rest */}
+      {/* Main Layout: Pure Private Chat OR Video + Chat */}
       <main
-        className={`flex-1 min-h-0 max-w-[1600px] w-full mx-auto px-2.5 sm:px-4 lg:px-6 pb-2.5 sm:py-5 pt-2 gap-2.5 sm:gap-5 ${
-          viewMode === 'cinema' || viewMode === 'focus'
+        className={`flex-1 min-h-0 overflow-hidden max-w-[1600px] w-full mx-auto px-2.5 sm:px-4 lg:px-6 pb-2.5 sm:py-5 pt-2 gap-2.5 sm:gap-5 ${
+          settings.roomMode === 'chat' || viewMode === 'cinema' || viewMode === 'focus'
             ? 'flex flex-col'
             : 'flex flex-col xl:grid xl:grid-cols-12 xl:items-start'
         }`}
         style={
-          viewMode === 'custom' && typeof window !== 'undefined' && window.innerWidth >= 1280
+          settings.roomMode !== 'chat' &&
+          viewMode === 'custom' &&
+          typeof window !== 'undefined' &&
+          window.innerWidth >= 1280
             ? {
                 display: 'grid',
                 gridTemplateColumns: `${customVideoPct}% ${100 - customVideoPct}%`,
@@ -999,12 +1675,13 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             : undefined
         }
       >
-        {/* Left / Top: Video Stage Pinned at Top on Mobile */}
-        <div
-          className={`shrink-0 space-y-2 sm:space-y-3.5 w-full ${
-            viewMode === 'split' ? 'xl:col-span-8' : ''
-          }`}
-        >
+        {/* Left / Top: Video Stage Pinned at Top on Mobile (hidden in Pure Chat mode) */}
+        {settings.roomMode !== 'chat' && (
+          <div
+            className={`shrink-0 space-y-2 sm:space-y-3.5 w-full ${
+              viewMode === 'split' ? 'xl:col-span-8' : ''
+            }`}
+          >
           <VideoStage
             playbackState={playbackState}
             clockSync={clockSync}
@@ -1015,9 +1692,24 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             floatingReactions={floatingReactions}
             floatingChatToasts={floatingChatToasts}
             recentMessages={messages}
+            bufferingPeerNames={participants
+              .filter((p) => p.id !== myId && p.syncStatus === 'buffering')
+              .map((p) => p.displayName)}
+            isSomeoneSpeaking={speakingPeerIds.size > 0}
             onLocalFileSelected={handleLocalFileSelected}
             onSubtitleSelected={(track) => sendWs({ type: 'subtitle:set', track })}
             onPlaybackAction={(action, position, playbackRate) => {
+              if (canControl) {
+                const nowServer = clockSync.getEstimatedServerNow();
+                setPlaybackState((prev) => ({
+                  ...prev,
+                  basePosition: position,
+                  isPlaying: action === 'play' ? true : action === 'pause' ? false : prev.isPlaying,
+                  playbackRate: action === 'rate' && playbackRate ? playbackRate : prev.playbackRate,
+                  updatedAtServerTime: nowServer,
+                }));
+                broadcastP2pPlayback(action, position, playbackRate);
+              }
               sendWs({ type: 'playback:update', action, position, playbackRate });
             }}
             onVideoEnded={() => {
@@ -1200,16 +1892,19 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             </button>
           </div>
         </div>
+        )}
 
         {/* Right / Bottom: Chat, Queue & Room Controls (flex-1 min-h-0 fills exact remaining height above keyboard) */}
-        {viewMode !== 'focus' && (
+        {(settings.roomMode === 'chat' || viewMode !== 'focus') && (
           <div
             className={`w-full flex-1 min-h-0 ${
-              viewMode === 'cinema'
-                ? 'xl:h-[420px]'
-                : viewMode === 'split'
-                  ? 'xl:col-span-4 xl:h-[calc(100vh-120px)]'
-                  : 'xl:h-[calc(100vh-120px)]'
+              settings.roomMode === 'chat'
+                ? 'max-w-3xl mx-auto'
+                : viewMode === 'cinema'
+                  ? 'xl:h-[420px]'
+                  : viewMode === 'split'
+                    ? 'xl:col-span-4 xl:h-[calc(100vh-120px)]'
+                    : 'xl:h-[calc(100vh-120px)]'
             }`}
           >
             <ChatPanel
@@ -1228,6 +1923,27 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             voiceStatus={voiceStatus}
             compactMobile={isKeyboardOpen}
             unreadCount={unreadCount}
+            privateChatProtection={settings.roomMode === 'chat'}
+            theme={theme}
+            myDisplayName={displayName}
+            typingLabels={Array.from(typingPeers.values()).map((v) =>
+              v.action === 'recording'
+                ? `${v.name} is recording voice…`
+                : v.action === 'media'
+                  ? `${v.name} is sending media…`
+                  : `${v.name} is typing…`,
+            )}
+            inChatPeerNames={participants
+              .filter((p) => p.id !== myId && p.inChat !== false)
+              .map((p) => p.displayName)}
+            onTypingChange={(isTyping, action) => sendWs({ type: 'chat:typing', isTyping, action })}
+            onDeleteMessage={(msgId) => sendWs({ type: 'chat:delete', msgId })}
+            onClearChat={() => sendWs({ type: 'chat:clear' })}
+            onScreenshotAttempt={() => sendWs({ type: 'chat:screenshot' })}
+            inviteUrl={`${window.location.origin}/?room=${encodeURIComponent(roomId)}${secret ? `#key=${encodeURIComponent(secret)}` : ''}`}
+            copiedInvite={copiedInvite}
+            onCopyInvite={handleCopyInvite}
+            isAloneInRoom={participants.length <= 1}
             onActiveTabChange={(tab) => {
               activeChatTabRef.current = tab;
               if (tab === 'chat') setUnreadCount(0);
@@ -1239,7 +1955,19 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             }}
             onTogglePrivateVoice={handleTogglePrivateVoice}
             onSendMessage={handleSendChat}
-            onJumpToTimestamp={(secs) => sendWs({ type: 'playback:update', action: 'seek', position: secs })}
+            onConsumeViewOnce={handleConsumeViewOnce}
+            onJumpToTimestamp={(secs) => {
+              if (canControl) {
+                const nowServer = clockSync.getEstimatedServerNow();
+                setPlaybackState((prev) => ({
+                  ...prev,
+                  basePosition: secs,
+                  updatedAtServerTime: nowServer,
+                }));
+                broadcastP2pPlayback('seek', secs);
+              }
+              sendWs({ type: 'playback:update', action: 'seek', position: secs });
+            }}
             onUpdateSettings={(patch) => sendWs({ type: 'room:settings', settings: patch })}
             onToggleReady={(isReady) => sendWs({ type: 'room:ready', isReady })}
             onResetReady={() => sendWs({ type: 'room:ready-reset' })}
@@ -1248,6 +1976,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             onAddQueueItem={(item) => sendWs({ type: 'queue:add', item })}
             onRemoveQueueItem={(itemId) => sendWs({ type: 'queue:remove', itemId })}
             onPlayQueueItem={(itemId) => sendWs({ type: 'queue:play', itemId })}
+            onVoteQueueItem={(itemId) => sendWs({ type: 'queue:vote', itemId })}
+            speakingPeerIds={speakingPeerIds}
             onToggleVoice={handleToggleVoice}
             onToggleMute={handleToggleMute}
           />
@@ -1272,6 +2002,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           onEndParty={() => sendWs({ type: 'room:end' })}
           onClose={() => setShowSettingsModal(false)}
           onLeave={handleLeaveAndWipe}
+          theme={theme}
+          onToggleTheme={toggleTheme}
         />
       )}
     </div>

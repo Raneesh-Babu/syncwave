@@ -192,6 +192,7 @@ app.post('/api/rooms', strictRoomLimiter, (req, res) => {
       maxViewers,
       hostOnlyControls,
       startInLobby,
+      chatOnly,
       sourceType,
       sourceUrl,
       sourceTitle,
@@ -202,18 +203,20 @@ app.post('/api/rooms', strictRoomLimiter, (req, res) => {
       maxViewers?: number | null;
       hostOnlyControls?: boolean;
       startInLobby?: boolean;
+      chatOnly?: boolean;
       sourceType?: MediaSourceType;
       sourceUrl?: string;
       sourceTitle?: string;
     };
 
     const room = roomManager.createRoom({
-      name: name ?? 'Watch Party',
-      visibility: visibility === 'private' ? 'private' : 'public',
+      name: name ?? (chatOnly ? 'Private Chat' : 'Watch Party'),
+      visibility: chatOnly ? 'private' : visibility === 'private' ? 'private' : 'public',
       authVerifier,
       maxViewers,
       hostOnlyControls,
-      startInLobby,
+      startInLobby: chatOnly ? false : startInLobby,
+      chatOnly: Boolean(chatOnly),
       sourceType,
       sourceUrl,
       sourceTitle,
@@ -258,7 +261,7 @@ if (IS_PROD) {
 const wss = new WebSocketServer({
   server,
   path: '/ws',
-  maxPayload: 1024 * 1024,
+  maxPayload: 10 * 1024 * 1024,
   perMessageDeflate: false,
 });
 
@@ -408,6 +411,7 @@ wss.on('connection', (ws: WebSocket, req) => {
 
     switch (msg.type) {
       case 'playback:heartbeat': {
+        const prevStatus = currentPeer.syncStatus;
         currentPeer.rttMs = typeof msg.rttMs === 'number' && Number.isFinite(msg.rttMs) ? Math.round(msg.rttMs) : null;
         currentPeer.driftMs = typeof msg.driftMs === 'number' && Number.isFinite(msg.driftMs) ? Math.round(msg.driftMs) : null;
         currentPeer.syncStatus = msg.syncStatus;
@@ -415,6 +419,30 @@ wss.on('connection', (ws: WebSocket, req) => {
           currentPeer.localFileMatch = sanitizeText(msg.localFileMatch, 80);
         } else if (msg.localFileMatch === undefined) {
           currentPeer.localFileMatch = undefined;
+        }
+        if (
+          currentRoom.settings.autoPauseOnBuffer &&
+          msg.syncStatus === 'buffering' &&
+          prevStatus !== 'buffering' &&
+          currentRoom.playbackState.isPlaying &&
+          Date.now() - currentRoom.playbackState.updatedAtServerTime > 3000
+        ) {
+          const now = Date.now();
+          const st = currentRoom.playbackState;
+          const elapsed = Math.max(0, (now - st.updatedAtServerTime) / 1000) * (st.playbackRate || 1);
+          st.basePosition = st.basePosition + elapsed;
+          st.isPlaying = false;
+          st.updatedAtServerTime = now;
+          roomManager.broadcast(currentRoom, {
+            type: 'playback:state',
+            playbackState: { ...st },
+            triggeredBy: `${currentPeer.displayName} (Buffering)`,
+          });
+          roomManager.broadcast(currentRoom, {
+            type: 'system:notice',
+            text: `Paused briefly while ${currentPeer.displayName} buffers…`,
+            timestamp: now,
+          });
         }
         broadcastParticipants(currentRoom);
         break;
@@ -524,7 +552,7 @@ wss.on('connection', (ws: WebSocket, req) => {
           typeof env.id !== 'string' ||
           typeof env.iv !== 'string' ||
           typeof env.ciphertext !== 'string' ||
-          env.ciphertext.length > 750_000
+          env.ciphertext.length > 9_000_000
         ) {
           return;
         }
@@ -544,11 +572,19 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'room:settings': {
-        if (currentPeer.id !== currentRoom.hostId) return;
         const s = msg.settings || {};
+        const isOnlyRoomMode =
+          Object.keys(s).length === 1 && (s.roomMode === 'watch' || s.roomMode === 'chat');
+        const allowedForRoomMode =
+          isOnlyRoomMode && (!currentRoom.settings.hostOnlyControls || currentPeer.id === currentRoom.hostId);
+        if (currentPeer.id !== currentRoom.hostId && !allowedForRoomMode) return;
+        const prevLocked = currentRoom.settings.roomLocked;
+        const prevBurn = currentRoom.settings.burnAfterMs;
         if (typeof s.hostOnlyControls === 'boolean') currentRoom.settings.hostOnlyControls = s.hostOnlyControls;
         if (typeof s.roomLocked === 'boolean') currentRoom.settings.roomLocked = s.roomLocked;
         if (typeof s.autoCatchUpSync === 'boolean') currentRoom.settings.autoCatchUpSync = s.autoCatchUpSync;
+        if (typeof s.autoPauseOnBuffer === 'boolean') currentRoom.settings.autoPauseOnBuffer = s.autoPauseOnBuffer;
+        if (s.roomMode === 'watch' || s.roomMode === 'chat') currentRoom.settings.roomMode = s.roomMode;
         if (typeof s.chatEnabled === 'boolean') currentRoom.settings.chatEnabled = s.chatEnabled;
         if (typeof s.syncSubtitles === 'boolean') currentRoom.settings.syncSubtitles = s.syncSubtitles;
         if (typeof s.blockSpoilers === 'boolean') currentRoom.settings.blockSpoilers = s.blockSpoilers;
@@ -560,6 +596,22 @@ wss.on('connection', (ws: WebSocket, req) => {
         }
 
         broadcastParticipants(currentRoom);
+        if (typeof s.roomLocked === 'boolean' && s.roomLocked !== prevLocked) {
+          roomManager.broadcast(currentRoom, {
+            type: 'system:notice',
+            text: `${currentPeer.displayName} ${s.roomLocked ? 'locked' : 'unlocked'} the room`,
+            timestamp: Date.now(),
+          });
+        }
+        if (s.burnAfterMs !== undefined && s.burnAfterMs !== prevBurn && s.burnAfterMs !== null) {
+          const mins = Math.round(s.burnAfterMs / 60_000);
+          const label = mins >= 60 ? `${Math.round(mins / 60)}h` : `${mins}m`;
+          roomManager.broadcast(currentRoom, {
+            type: 'system:notice',
+            text: `${currentPeer.displayName} set auto-delete timer to ${label}`,
+            timestamp: Date.now(),
+          });
+        }
         break;
       }
 
@@ -670,13 +722,36 @@ wss.on('connection', (ws: WebSocket, req) => {
 
       case 'queue:next': {
         if (currentPeer.id !== currentRoom.hostId) return;
-        const nextItem = currentRoom.queue.shift();
-        if (!nextItem) return;
+        if (currentRoom.queue.length === 0) return;
+        let bestIdx = 0;
+        let bestVotes = currentRoom.queue[0].votes?.length ?? 0;
+        for (let i = 1; i < currentRoom.queue.length; i++) {
+          const v = currentRoom.queue[i].votes?.length ?? 0;
+          if (v > bestVotes) {
+            bestVotes = v;
+            bestIdx = i;
+          }
+        }
+        const [nextItem] = currentRoom.queue.splice(bestIdx, 1);
         roomManager.broadcast(currentRoom, {
           type: 'queue:update',
           queue: [...currentRoom.queue],
         });
         loadMediaIntoRoom(currentRoom, nextItem.sourceType, nextItem.sourceUrl, nextItem.sourceTitle, 'Queue');
+        break;
+      }
+
+      case 'queue:vote': {
+        const item = currentRoom.queue.find((q) => q.id === msg.itemId);
+        if (!item) return;
+        const votes = new Set(item.votes ?? []);
+        if (votes.has(currentPeer.id)) votes.delete(currentPeer.id);
+        else votes.add(currentPeer.id);
+        item.votes = Array.from(votes);
+        roomManager.broadcast(currentRoom, {
+          type: 'queue:update',
+          queue: [...currentRoom.queue],
+        });
         break;
       }
 
@@ -710,6 +785,98 @@ wss.on('connection', (ws: WebSocket, req) => {
             signal: msg.signal,
           });
         }
+        break;
+      }
+
+      case 'p2p:signal': {
+        const target = currentRoom.peers.get(msg.targetId);
+        if (target) {
+          roomManager.sendToPeer(target, {
+            type: 'p2p:signal',
+            fromId: currentPeer.id,
+            signal: msg.signal,
+          });
+        }
+        break;
+      }
+
+      case 'chat:typing': {
+        roomManager.broadcast(
+          currentRoom,
+          {
+            type: 'chat:typing',
+            senderId: currentPeer.id,
+            senderName: currentPeer.displayName,
+            isTyping: Boolean(msg.isTyping),
+            action: msg.action,
+          },
+          currentPeer.id,
+        );
+        break;
+      }
+
+      case 'chat:presence': {
+        currentPeer.inChat = Boolean(msg.inChat);
+        broadcastParticipants(currentRoom);
+        break;
+      }
+
+      case 'chat:media-opened': {
+        if (typeof msg.msgId !== 'string') return;
+        roomManager.broadcast(
+          currentRoom,
+          {
+            type: 'chat:media-opened',
+            msgId: sanitizeText(msg.msgId, 80),
+            viewerId: currentPeer.id,
+            viewerName: currentPeer.displayName,
+          },
+          currentPeer.id,
+        );
+        break;
+      }
+
+      case 'chat:seen': {
+        if (typeof msg.msgId !== 'string') return;
+        roomManager.broadcast(
+          currentRoom,
+          {
+            type: 'chat:seen',
+            msgId: sanitizeText(msg.msgId, 80),
+            viewerId: currentPeer.id,
+            viewerName: currentPeer.displayName,
+          },
+          currentPeer.id,
+        );
+        break;
+      }
+
+      case 'chat:delete': {
+        if (typeof msg.msgId !== 'string') return;
+        const cleanId = sanitizeText(msg.msgId, 80);
+        if (!cleanId.startsWith(`${currentPeer.id}-`) && currentPeer.id !== currentRoom.hostId) {
+          return;
+        }
+        roomManager.broadcast(currentRoom, {
+          type: 'chat:delete',
+          msgId: cleanId,
+        });
+        break;
+      }
+
+      case 'chat:screenshot': {
+        roomManager.broadcast(currentRoom, {
+          type: 'system:notice',
+          text: `${currentPeer.displayName.toUpperCase()} TOOK A SCREENSHOT!`,
+          timestamp: Date.now(),
+        });
+        break;
+      }
+
+      case 'chat:clear': {
+        roomManager.broadcast(currentRoom, {
+          type: 'chat:clear',
+        });
         break;
       }
     }
