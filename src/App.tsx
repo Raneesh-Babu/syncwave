@@ -127,12 +127,12 @@ export function App() {
         onJoinRoom={handleJoinRoom}
       />
       {swUpdateReady && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-[#0F172A] border border-[#00E5FF]/40 shadow-2xl text-xs text-white">
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] syncwave-card flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-[#00E5FF]/40 shadow-2xl text-xs text-white">
           <span>New SyncWave update ready</span>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="px-2.5 py-1 rounded-lg bg-[#00E5FF] text-[#050811] font-bold"
+            className="px-2.5 py-1 rounded-lg syncwave-cyan-btn font-bold"
           >
             Reload
           </button>

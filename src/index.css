@@ -86,7 +86,11 @@ html.light .bg-\[\#111827\] {
 html.light .bg-\[\#0E121B\],
 html.light .bg-\[\#0E121B\]\/90,
 html.light .bg-\[\#131A29\],
-html.light .bg-\[\#0B101D\]\/80 {
+html.light .bg-\[\#0B101D\]\/80,
+html.light .bg-\[\#0F172A\],
+html.light .bg-\[\#090D16\]\/85,
+html.light .bg-\[\#131926\],
+html.light .bg-\[\#10182A\] {
   background-color: #FFFFFF !important;
 }
 

@@ -7,6 +7,14 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.20',
+    date: '29/12/2026',
+    title: 'Light Theme Contrast & Surface Fixes',
+    items: [
+      'Fixed Light Mode contrast on the Update Ready banner, Link Preview cards, @ slash command picker, and Audio Mode mini-bar.',
+    ],
+  },
+  {
     version: 'v3.19',
     date: '29/12/2026',
     title: 'Unified Friend Chat Replay Across Join, Auth & Admit',
