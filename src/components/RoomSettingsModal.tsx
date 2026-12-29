@@ -1,20 +1,26 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Check,
   ChevronLeft,
   Copy,
+  Crown,
   Link2,
   LogOut,
   RefreshCw,
   RotateCcw,
+  UserPlus,
+  UserX,
 } from 'lucide-react';
 import type {
+  FriendEntry,
   ParticipantInfo,
   PlaybackState,
   RoomSettingsPayload,
   RoomVisibility,
 } from '../../shared/protocol.ts';
+import { formatLastSeen } from '../lib/socialClient.ts';
+import { VersionHistoryModal } from './VersionHistoryModal.tsx';
 
 declare const __APP_BUILD_ID__: string;
 declare const __APP_BUILD_TIME__: string;
@@ -24,7 +30,12 @@ interface RoomSettingsModalProps {
   roomName: string;
   visibility: RoomVisibility;
   hostName: string;
+  myId?: string;
   isHost: boolean;
+  audioMode?: boolean;
+  onToggleAudioMode?: () => void;
+  onTransferHost?: (targetId: string) => void;
+  onKickPeer?: (targetId: string) => void;
   settings: RoomSettingsPayload;
   participants: ParticipantInfo[];
   playbackState: PlaybackState;
@@ -37,6 +48,10 @@ interface RoomSettingsModalProps {
   onLeave: () => void;
   theme?: 'dark' | 'light';
   onToggleTheme?: () => void;
+  friends?: FriendEntry[];
+  invitedFriends?: Set<string>;
+  onInviteFriend?: (username: string) => void;
+  onRenameRoom?: (newName: string) => void;
 }
 
 const ToggleSwitch: React.FC<{
@@ -65,7 +80,12 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   roomName,
   visibility,
   hostName,
+  myId,
   isHost,
+  audioMode = false,
+  onToggleAudioMode,
+  onTransferHost,
+  onKickPeer,
   settings,
   participants,
   playbackState,
@@ -78,7 +98,18 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   onLeave,
   theme,
   onToggleTheme,
+  friends = [],
+  invitedFriends,
+  onInviteFriend,
+  onRenameRoom,
 }) => {
+  const [showVersionHistory, setShowVersionHistory] = useState(false);
+  const [renameDraft, setRenameDraft] = useState(roomName);
+  const versionHoldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    setRenameDraft(roomName);
+  }, [roomName]);
   return (
     <div className="fixed inset-0 z-50 bg-[#080C16] overflow-y-auto flex flex-col">
       {/* Header */}
@@ -115,6 +146,31 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Room Info &amp; Sharing
           </h3>
+          {onRenameRoom && (isHost || settings.roomMode === 'chat') && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (renameDraft.trim()) onRenameRoom(renameDraft.trim());
+              }}
+              className="syncwave-card rounded-2xl p-3 flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                maxLength={60}
+                placeholder="Rename chat…"
+                className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-1.5 text-xs text-white outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!renameDraft.trim() || renameDraft.trim() === roomName}
+                className="px-3 py-1.5 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold shrink-0"
+              >
+                Rename
+              </button>
+            </form>
+          )}
           <div className="syncwave-card rounded-2xl p-4 space-y-3">
             <div className="flex items-center justify-between">
               <div>
@@ -203,13 +259,39 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                       </div>
                     </div>
 
-                    <span
-                      className={`text-xs font-medium shrink-0 ${
-                        isCatchingUp ? 'text-amber-300' : 'text-emerald-400'
-                      }`}
-                    >
-                      {isCatchingUp ? 'Catching up ⏳' : 'Synced ✓'}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span
+                        className={`text-xs font-medium ${
+                          isCatchingUp ? 'text-amber-300' : 'text-emerald-400'
+                        }`}
+                      >
+                        {isCatchingUp ? 'Catching up ⏳' : 'Synced ✓'}
+                      </span>
+                      {isHost && p.id !== myId && (
+                        <>
+                          {onTransferHost && (
+                            <button
+                              type="button"
+                              onClick={() => onTransferHost(p.id)}
+                              className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300"
+                              title="Make Host"
+                            >
+                              <Crown className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {onKickPeer && (
+                            <button
+                              type="button"
+                              onClick={() => onKickPeer(p.id)}
+                              className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-300"
+                              title="Remove from room"
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -226,6 +308,76 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             </button>
           </div>
         </section>
+
+        {/* Invite Friends Directly (No Link Needed) */}
+        {onInviteFriend && friends.filter((f) => f.status === 'accepted').length > 0 && (
+          <section className="space-y-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              Add Friends Directly (No Link)
+            </h3>
+            <div className="syncwave-card rounded-2xl p-4 space-y-2">
+              {friends
+                .filter((f) => f.status === 'accepted')
+                .map((friend) => {
+                  const alreadyInChat = participants.some(
+                    (p) =>
+                      (p.username && p.username === friend.username) ||
+                      p.displayName.toLowerCase() === friend.displayName.toLowerCase(),
+                  );
+                  const wasInvited = invitedFriends?.has(friend.username);
+                  return (
+                    <div
+                      key={friend.username}
+                      className="flex items-center justify-between gap-2 text-xs py-1"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            friend.online ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-white font-medium truncate">
+                            {friend.displayName}{' '}
+                            <span className="text-slate-400 font-mono">@{friend.username}</span>
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {formatLastSeen(friend.online, friend.lastSeen)}
+                          </p>
+                        </div>
+                      </div>
+                      {alreadyInChat ? (
+                        <span className="px-2.5 py-1 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-semibold shrink-0">
+                          Already in chat
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onInviteFriend(friend.username)}
+                          disabled={wasInvited}
+                          className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 ${
+                            wasInvited
+                              ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-300'
+                              : 'bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] hover:bg-[#00E5FF]/25'
+                          }`}
+                        >
+                          {wasInvited ? (
+                            <>
+                              <Check className="w-3 h-3" /> Sent
+                            </>
+                          ) : (
+                            <>
+                              <UserPlus className="w-3 h-3" /> Invite
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          </section>
+        )}
 
         {/* Party Permissions & Settings */}
         <section className="space-y-2">
@@ -244,6 +396,19 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                 <ToggleSwitch
                   checked={theme === 'light'}
                   onChange={() => onToggleTheme()}
+                />
+              </div>
+            )}
+
+            {onToggleAudioMode && (
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-white">Audio Mode (Background Play)</p>
+                  <p className="text-[11px] text-slate-400">Keep audio + lock-screen controls active</p>
+                </div>
+                <ToggleSwitch
+                  checked={audioMode}
+                  onChange={() => onToggleAudioMode()}
                 />
               </div>
             )}
@@ -472,7 +637,29 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             <LogOut className="w-3.5 h-3.5" /> Leave Watch Party
           </button>
 
-          <div className="pt-3 flex flex-col items-center justify-center gap-1 text-xs text-slate-400">
+          <div
+            onTouchStart={() => {
+              versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
+            }}
+            onTouchEnd={() => {
+              if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+            }}
+            onTouchMove={() => {
+              if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+            }}
+            onMouseDown={() => {
+              versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
+            }}
+            onMouseUp={() => {
+              if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+            }}
+            onMouseLeave={() => {
+              if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+            }}
+            onContextMenu={(e) => e.preventDefault()}
+            title="Long-press to view update history"
+            className="pt-3 flex flex-col items-center justify-center gap-1 text-xs text-slate-400 select-none cursor-pointer"
+          >
             <div className="flex items-center gap-2">
               <Activity className="w-4 h-4 text-[#00E5FF]" />
               <span className="font-semibold text-white">SyncWave</span>
@@ -486,6 +673,13 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
           </div>
         </div>
       </main>
+      {showVersionHistory && (
+        <VersionHistoryModal
+          buildId={typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
+          buildTime={typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : 'dev'}
+          onClose={() => setShowVersionHistory(false)}
+        />
+      )}
     </div>
   );
 };

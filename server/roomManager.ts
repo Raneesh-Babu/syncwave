@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { WebSocket } from 'ws';
 import { nanoid } from 'nanoid';
 import type {
+  EncryptedChatEnvelope,
   MediaSourceType,
   ParticipantInfo,
   PlaybackState,
@@ -19,6 +20,8 @@ export interface PeerConnection {
   id: string;
   ws: WebSocket;
   displayName: string;
+  username?: string;
+  clientToken: string;
   rttMs: number | null;
   driftMs: number | null;
   syncStatus: SyncStatus;
@@ -31,6 +34,18 @@ export interface PeerConnection {
   msgTimestamps: number[];
 }
 
+export interface WaitingPeer {
+  id: string;
+  ws: WebSocket;
+  displayName: string;
+  clientToken: string;
+  reason: 'full' | 'removed';
+}
+
+export type RecentRoomFeedItem =
+  | { kind: 'chat'; envelope: EncryptedChatEnvelope }
+  | { kind: 'notice'; id: string; text: string; timestamp: number };
+
 export interface Room {
   id: string;
   name: string;
@@ -39,11 +54,19 @@ export interface Room {
   createdAt: number;
   hostId: string;
   partyStarted: boolean;
+  previewImage?: string;
+  participantUsernames?: [string, string];
+  pendingEnvelopes?: Map<string, EncryptedChatEnvelope[]>;
+  recentEnvelopes?: EncryptedChatEnvelope[];
+  recentFeed?: RecentRoomFeedItem[];
   settings: RoomSettingsPayload;
   playbackState: PlaybackState;
   queue: QueueItem[];
   subtitleTrack: SubtitleTrackPayload | null;
   peers: Map<string, PeerConnection>;
+  admittedTokens: Set<string>;
+  kickedTokens: Set<string>;
+  waitingPeers: Map<string, WaitingPeer>;
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
 
@@ -108,6 +131,7 @@ export class RoomManager {
     sourceType?: MediaSourceType;
     sourceUrl?: string;
     sourceTitle?: string;
+    previewImage?: string;
   }): Room {
     const id = generatePartyCode(this.rooms);
     const cleanName = sanitizeText(params.name, 60, 'Untitled Watch Party');
@@ -133,6 +157,7 @@ export class RoomManager {
       createdAt: Date.now(),
       hostId: '',
       partyStarted: params.startInLobby === false,
+      previewImage: params.previewImage,
       settings: {
         hostOnlyControls: Boolean(params.hostOnlyControls),
         roomLocked: false,
@@ -160,6 +185,9 @@ export class RoomManager {
       queue: [],
       subtitleTrack: null,
       peers: new Map(),
+      admittedTokens: new Set(),
+      kickedTokens: new Set(),
+      waitingPeers: new Map(),
     };
 
     room.cleanupTimer = setTimeout(() => {
@@ -169,6 +197,72 @@ export class RoomManager {
     }, ROOM_NEVER_JOINED_TTL_MS);
 
     this.rooms.set(id, room);
+    return room;
+  }
+
+  getOrCreateFriendRoom(params: {
+    id: string;
+    name: string;
+    authVerifier: string;
+    participantUsernames?: [string, string];
+  }): Room {
+    const existing = this.getRoom(params.id);
+    if (existing) {
+      if (params.participantUsernames && !existing.participantUsernames) {
+        existing.participantUsernames = params.participantUsernames;
+      }
+      return existing;
+    }
+
+    const cleanName = sanitizeText(params.name, 60, 'Private Chat');
+    const room: Room = {
+      id: params.id,
+      name: cleanName,
+      visibility: 'private',
+      authVerifierHash: hashVerifierForStorage(params.authVerifier),
+      createdAt: Date.now(),
+      hostId: '',
+      partyStarted: true,
+      participantUsernames: params.participantUsernames,
+      pendingEnvelopes: new Map(),
+      recentEnvelopes: [],
+      recentFeed: [],
+      settings: {
+        hostOnlyControls: false,
+        roomLocked: false,
+        maxViewers: 2,
+        burnAfterMs: 24 * 3600_000,
+        autoCatchUpSync: true,
+        autoPauseOnBuffer: false,
+        roomMode: 'chat',
+        chatEnabled: true,
+        syncSubtitles: true,
+        blockSpoilers: true,
+      },
+      playbackState: {
+        sourceType: 'none',
+        sourceUrl: '',
+        sourceTitle: 'No media loaded',
+        isPlaying: false,
+        basePosition: 0,
+        updatedAtServerTime: Date.now(),
+        playbackRate: 1,
+      },
+      queue: [],
+      subtitleTrack: null,
+      peers: new Map(),
+      admittedTokens: new Set(),
+      kickedTokens: new Set(),
+      waitingPeers: new Map(),
+    };
+
+    room.cleanupTimer = setTimeout(() => {
+      if (room.peers.size === 0) {
+        this.rooms.delete(room.id);
+      }
+    }, ROOM_NEVER_JOINED_TTL_MS);
+
+    this.rooms.set(room.id, room);
     return room;
   }
 
@@ -204,6 +298,7 @@ export class RoomManager {
           partyStarted: room.partyStarted,
           sourceType: room.playbackState.sourceType,
           sourceTitle: room.playbackState.sourceTitle,
+          previewImage: room.previewImage,
           currentPosition: Math.floor(pos),
           createdAt: room.createdAt,
         });
@@ -216,7 +311,13 @@ export class RoomManager {
     return [...this.scheduled];
   }
 
-  createScheduled(title: string, hostName: string, scheduledAt: string, sourceTitle?: string): ScheduledParty {
+  createScheduled(
+    title: string,
+    hostName: string,
+    scheduledAt: string,
+    sourceTitle?: string,
+    previewImage?: string,
+  ): ScheduledParty {
     const item: ScheduledParty = {
       id: nanoid(8),
       title: sanitizeText(title, 60, 'Movie Night'),
@@ -224,6 +325,7 @@ export class RoomManager {
       scheduledAt: sanitizeText(scheduledAt, 48, 'Tonight • 8:00 PM'),
       rsvpCount: 1,
       sourceTitle: sourceTitle ? sanitizeText(sourceTitle, 60) : undefined,
+      previewImage,
     };
     this.scheduled.unshift(item);
     if (this.scheduled.length > 20) this.scheduled.pop();
@@ -243,7 +345,7 @@ export class RoomManager {
     return this.scheduled.length < before;
   }
 
-  addPeer(room: Room, ws: WebSocket, displayName: string): PeerConnection {
+  addPeer(room: Room, ws: WebSocket, displayName: string, clientToken?: string): PeerConnection {
     if (room.cleanupTimer) {
       clearTimeout(room.cleanupTimer);
       room.cleanupTimer = undefined;
@@ -251,10 +353,15 @@ export class RoomManager {
 
     const peerId = nanoid(12);
     const cleanDisplay = sanitizeText(displayName, 32, 'Guest');
+    const token = clientToken || peerId;
+    room.admittedTokens.add(token);
+    room.kickedTokens.delete(token);
+
     const peer: PeerConnection = {
       id: peerId,
       ws,
       displayName: cleanDisplay,
+      clientToken: token,
       rttMs: null,
       driftMs: null,
       syncStatus: room.playbackState.sourceType === 'none' ? 'no-media' : 'synced',
@@ -285,14 +392,19 @@ export class RoomManager {
     }
 
     if (room.peers.size === 0) {
-      if (intentionalLeave) {
+      const hasPending = Boolean(
+        (room.pendingEnvelopes && room.pendingEnvelopes.size > 0) ||
+          (room.recentEnvelopes && room.recentEnvelopes.length > 0),
+      );
+      if (intentionalLeave && !hasPending) {
         this.destroyRoom(room.id);
       } else {
+        const ttl = hasPending ? (room.settings.burnAfterMs ?? 24 * 3600_000) : ROOM_EMPTY_GRACE_MS;
         room.cleanupTimer = setTimeout(() => {
           if (room.peers.size === 0) {
             this.destroyRoom(room.id);
           }
-        }, ROOM_EMPTY_GRACE_MS);
+        }, ttl);
       }
     }
   }
@@ -310,6 +422,12 @@ export class RoomManager {
     room.playbackState.sourceUrl = '';
     room.playbackState.sourceTitle = '';
     room.peers.clear();
+    room.waitingPeers.clear();
+    room.admittedTokens.clear();
+    room.kickedTokens.clear();
+    room.pendingEnvelopes?.clear();
+    if (room.recentEnvelopes) room.recentEnvelopes.length = 0;
+    if (room.recentFeed) room.recentFeed.length = 0;
     this.rooms.delete(roomId);
   }
 
@@ -317,6 +435,7 @@ export class RoomManager {
     return Array.from(room.peers.values()).map((p) => ({
       id: p.id,
       displayName: p.displayName,
+      username: p.username,
       isHost: p.id === room.hostId,
       rttMs: p.rttMs,
       driftMs: p.driftMs,

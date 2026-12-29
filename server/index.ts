@@ -1,4 +1,7 @@
+import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -7,8 +10,9 @@ import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { nanoid } from 'nanoid';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { ClientMessage, MediaSourceType, RoomVisibility } from '../shared/protocol.ts';
+import type { ClientMessage, MediaSourceType, PublicKeyJwk, RoomVisibility } from '../shared/protocol.ts';
 import { isValidMediaUrl, RoomManager, sanitizeText, type PeerConnection, type Room } from './roomManager.ts';
+import { socialStore } from './socialStore.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3001;
@@ -38,7 +42,68 @@ app.use(
   }),
 );
 
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '350kb' }));
+
+function sanitizePreviewImage(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^https:\/\/[^\s]{4,512}$/i.test(trimmed)) return trimmed;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]{10,260000}$/i.test(trimmed)) {
+    return trimmed;
+  }
+  return undefined;
+}
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (lower.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(lower.slice(7));
+  }
+  if (net.isIPv4(lower)) {
+    const parts = lower.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(lower)) {
+    if (lower === '::' || lower === '::1') return true;
+    if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
+    if (lower.startsWith('fe80') || lower.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+interface LinkPreviewData {
+  url: string;
+  title: string;
+  description?: string;
+  image?: string;
+  siteName?: string;
+}
+
+const linkPreviewCache = new Map<string, { data: LinkPreviewData; expiresAt: number }>();
+
+function extractMetaTag(html: string, key: string): string | undefined {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']{1,400})["']`, 'i');
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']{1,400})["'][^>]+(?:property|name)=["']${escaped}["']`, 'i');
+  const m = html.match(re1) || html.match(re2);
+  if (!m?.[1]) return undefined;
+  return m[1]
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .trim();
+}
 
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -60,6 +125,154 @@ app.use('/api', apiLimiter);
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, serverTime: Date.now() });
+});
+
+// SSRF-safe Link Preview metadata endpoint
+app.get('/api/link-preview', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl || rawUrl.length > 2048) {
+    res.status(400).json({ error: 'Invalid URL.' });
+    return;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    res.status(400).json({ error: 'Malformed URL.' });
+    return;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    res.status(400).json({ error: 'Only HTTP/HTTPS URLs are supported.' });
+    return;
+  }
+
+  const hostLower = parsed.hostname.toLowerCase();
+  if (hostLower === 'localhost' || hostLower.endsWith('.local') || hostLower.endsWith('.internal')) {
+    res.status(403).json({ error: 'Blocked host.' });
+    return;
+  }
+
+  const cached = linkPreviewCache.get(rawUrl);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json(cached.data);
+    return;
+  }
+
+  // Fast-path YouTube URLs without scraping HTML
+  const ytMatch = rawUrl.match(
+    /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/,
+  );
+  if (ytMatch?.[1]) {
+    const ytId = ytMatch[1];
+    const data: LinkPreviewData = {
+      url: rawUrl,
+      title: 'YouTube Video',
+      siteName: 'YouTube',
+      image: `https://img.youtube.com/vi/${ytId}/hqdefault.jpg`,
+    };
+    try {
+      const oembedRes = await fetch(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(`https://www.youtube.com/watch?v=${ytId}`)}&format=json`,
+        { signal: AbortSignal.timeout(3000) },
+      );
+      if (oembedRes.ok) {
+        const oembed = (await oembedRes.json()) as { title?: string; author_name?: string };
+        if (oembed.title) data.title = sanitizeText(oembed.title, 120, 'YouTube Video');
+        if (oembed.author_name) data.description = `By ${sanitizeText(oembed.author_name, 60)}`;
+      }
+    } catch {
+      // fallback to basic YouTube card
+    }
+    linkPreviewCache.set(rawUrl, { data, expiresAt: Date.now() + 15 * 60_000 });
+    res.json(data);
+    return;
+  }
+
+  try {
+    if (net.isIP(hostLower)) {
+      if (isPrivateOrReservedIp(hostLower)) {
+        res.status(403).json({ error: 'Private IP blocked.' });
+        return;
+      }
+    } else {
+      const records = await dns.lookup(hostLower, { all: true });
+      if (!records.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
+        res.status(403).json({ error: 'Resolved to private or invalid IP.' });
+        return;
+      }
+    }
+
+    const response = await fetch(rawUrl, {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(4000),
+      headers: {
+        'User-Agent': 'SyncWaveLinkPreview/1.0 (+https://syncwave.app)',
+        Accept: 'text/html,application/xhtml+xml',
+      },
+    });
+
+    if (!response.ok || response.status >= 300) {
+      const fallback: LinkPreviewData = { url: rawUrl, title: parsed.hostname, siteName: parsed.hostname };
+      linkPreviewCache.set(rawUrl, { data: fallback, expiresAt: Date.now() + 5 * 60_000 });
+      res.json(fallback);
+      return;
+    }
+
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
+      const fallback: LinkPreviewData = { url: rawUrl, title: parsed.hostname, siteName: parsed.hostname };
+      res.json(fallback);
+      return;
+    }
+
+    // Read at most 512 KB
+    const reader = response.body?.getReader();
+    let html = '';
+    if (reader) {
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+      let bytes = 0;
+      while (bytes < 512 * 1024) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        html += decoder.decode(value, { stream: true });
+        if (html.includes('</head>')) break;
+      }
+      void reader.cancel();
+    }
+
+    const ogTitle = extractMetaTag(html, 'og:title') || extractMetaTag(html, 'twitter:title');
+    const titleTagMatch = html.match(/<title[^>]*>([^<]{1,200})<\/title>/i);
+    const title = sanitizeText(ogTitle || titleTagMatch?.[1] || parsed.hostname, 120, parsed.hostname);
+    const description = sanitizeText(
+      extractMetaTag(html, 'og:description') || extractMetaTag(html, 'description') || '',
+      200,
+    ) || undefined;
+    const rawImg = extractMetaTag(html, 'og:image') || extractMetaTag(html, 'twitter:image');
+    let image: string | undefined;
+    if (rawImg) {
+      try {
+        const resolvedImg = new URL(rawImg, parsed.origin);
+        if (resolvedImg.protocol === 'https:' || resolvedImg.protocol === 'http:') {
+          image = resolvedImg.toString();
+        }
+      } catch {
+        // ignore invalid og:image
+      }
+    }
+    const siteName = sanitizeText(extractMetaTag(html, 'og:site_name') || parsed.hostname, 60) || parsed.hostname;
+
+    const data: LinkPreviewData = { url: rawUrl, title, description, image, siteName };
+    if (linkPreviewCache.size > 500) {
+      const firstKey = linkPreviewCache.keys().next().value;
+      if (firstKey) linkPreviewCache.delete(firstKey);
+    }
+    linkPreviewCache.set(rawUrl, { data, expiresAt: Date.now() + 15 * 60_000 });
+    res.json(data);
+  } catch {
+    res.json({ url: rawUrl, title: parsed.hostname, siteName: parsed.hostname });
+  }
 });
 
 // Range-supporting Google Drive stream proxy
@@ -132,17 +345,19 @@ app.get('/api/scheduled', (_req, res) => {
 });
 
 app.post('/api/scheduled', strictRoomLimiter, (req, res) => {
-  const { title, hostName, scheduledAt, sourceTitle } = req.body as {
+  const { title, hostName, scheduledAt, sourceTitle, previewImage } = req.body as {
     title?: string;
     hostName?: string;
     scheduledAt?: string;
     sourceTitle?: string;
+    previewImage?: string;
   };
   const created = roomManager.createScheduled(
     title ?? 'Watch Party',
     hostName ?? 'Host',
     scheduledAt ?? 'Tonight • 8:00 PM',
     sourceTitle,
+    sanitizePreviewImage(previewImage),
   );
   res.status(201).json({ party: created });
 });
@@ -196,6 +411,7 @@ app.post('/api/rooms', strictRoomLimiter, (req, res) => {
       sourceType,
       sourceUrl,
       sourceTitle,
+      previewImage,
     } = req.body as {
       name?: string;
       visibility?: RoomVisibility;
@@ -207,6 +423,7 @@ app.post('/api/rooms', strictRoomLimiter, (req, res) => {
       sourceType?: MediaSourceType;
       sourceUrl?: string;
       sourceTitle?: string;
+      previewImage?: string;
     };
 
     const room = roomManager.createRoom({
@@ -220,6 +437,7 @@ app.post('/api/rooms', strictRoomLimiter, (req, res) => {
       sourceType,
       sourceUrl,
       sourceTitle,
+      previewImage: sanitizePreviewImage(previewImage),
     });
 
     res.status(201).json({
@@ -247,6 +465,228 @@ app.post('/api/rooms/:id/verify', strictRoomLimiter, (req, res) => {
     return;
   }
   res.json({ valid: true, roomName: room.name, visibility: room.visibility });
+});
+
+// ---------------------------------------------------------------------------
+// Social, Friends & Web Push APIs (Baserow-backed via socialStore)
+// ---------------------------------------------------------------------------
+app.get('/api/users/me', (req, res) => {
+  const userToken = typeof req.query.userToken === 'string' ? req.query.userToken : '';
+  const user = socialStore.getUserByToken(userToken);
+  if (!user) {
+    res.status(404).json({ error: 'Not registered.' });
+    return;
+  }
+  res.json({
+    username: user.username,
+    displayName: user.displayName,
+    publicKeyJwk: user.publicKeyJwk,
+    lastSeen: user.lastSeen,
+  });
+});
+
+app.post('/api/users/register', strictRoomLimiter, async (req, res) => {
+  const { username, userToken, displayName, publicKeyJwk } = req.body as {
+    username?: string;
+    userToken?: string;
+    displayName?: string;
+    publicKeyJwk?: PublicKeyJwk;
+  };
+  const result = await socialStore.registerUser({
+    username: username || '',
+    userToken: userToken || '',
+    displayName: displayName || '',
+    publicKeyJwk: publicKeyJwk || {},
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({
+    username: result.user.username,
+    displayName: result.user.displayName,
+    publicKeyJwk: result.user.publicKeyJwk,
+  });
+});
+
+app.get('/api/users/search', (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  const me = typeof req.query.me === 'string' ? req.query.me : undefined;
+  res.json({ users: socialStore.searchUsers(q, me) });
+});
+
+app.get('/api/friends', (req, res) => {
+  const userToken = typeof req.query.userToken === 'string' ? req.query.userToken : '';
+  const me = socialStore.getUserByToken(userToken);
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  res.json({
+    friends: socialStore.getFriendsForUser(me.username),
+    blocked: socialStore.getBlockedList(me.username),
+  });
+});
+
+app.delete('/api/users/me', async (req, res) => {
+  const { userToken } = (req.body || {}) as { userToken?: string };
+  const deleted = await socialStore.deleteAccount(userToken || '');
+  if (!deleted) {
+    res.status(404).json({ error: 'Account not found.' });
+    return;
+  }
+  onlineSocialSockets.delete(deleted);
+  res.json({ ok: true });
+});
+
+app.post('/api/users/notification-icon', (req, res) => {
+  const { userToken, icon } = req.body as { userToken?: string; icon?: string };
+  if (!userToken || typeof icon !== 'string' || icon.length > 4096) {
+    res.status(400).json({ error: 'Invalid notification thumbnail.' });
+    return;
+  }
+  const ok = socialStore.setNotificationIcon(userToken, icon);
+  if (!ok) {
+    res.status(404).json({ error: 'Register a username first.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/unfriend', async (req, res) => {
+  const { userToken, targetUsername } = req.body as { userToken?: string; targetUsername?: string };
+  const me = socialStore.getUserByToken(userToken || '');
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  const cleanTarget = (targetUsername || '').toLowerCase().trim().replace(/^@/, '');
+  await socialStore.unfriendUser(me, cleanTarget);
+  sendToSocialUser(me.username, { type: 'friend:update' });
+  sendToSocialUser(cleanTarget, { type: 'friend:update' });
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/block', async (req, res) => {
+  const { userToken, targetUsername, block } = req.body as {
+    userToken?: string;
+    targetUsername?: string;
+    block?: boolean;
+  };
+  const me = socialStore.getUserByToken(userToken || '');
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  const cleanTarget = (targetUsername || '').toLowerCase().trim().replace(/^@/, '');
+  await socialStore.blockUser(me, cleanTarget, block !== false);
+  sendToSocialUser(me.username, { type: 'friend:update' });
+  sendToSocialUser(cleanTarget, { type: 'friend:update' });
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/request', async (req, res) => {
+  const { userToken, toUsername } = req.body as { userToken?: string; toUsername?: string };
+  const me = socialStore.getUserByToken(userToken || '');
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  const result = await socialStore.sendFriendRequest(me, toUsername || '');
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  const cleanTarget = (toUsername || '').toLowerCase().trim().replace(/^@/, '');
+  sendToSocialUser(cleanTarget, { type: 'friend:update' });
+  sendToSocialUser(me.username, { type: 'friend:update' });
+  void socialStore.sendPushToUser(cleanTarget, {
+    title: 'SyncWave Friend Request',
+    body: `@${me.username} sent you a friend request`,
+    url: '/?tab=friends',
+    tag: `friend-req-${me.username}`,
+  });
+  res.json({ ok: true, status: result.status });
+});
+
+app.post('/api/friends/respond', async (req, res) => {
+  const { userToken, fromUsername, accept } = req.body as {
+    userToken?: string;
+    fromUsername?: string;
+    accept?: boolean;
+  };
+  const me = socialStore.getUserByToken(userToken || '');
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  const result = await socialStore.respondFriendRequest(me, fromUsername || '', Boolean(accept));
+  if (!result.ok) {
+    res.status(404).json({ error: result.error });
+    return;
+  }
+  const cleanFrom = (fromUsername || '').toLowerCase().trim().replace(/^@/, '');
+  sendToSocialUser(cleanFrom, { type: 'friend:update' });
+  sendToSocialUser(me.username, { type: 'friend:update' });
+  res.json({ ok: true });
+});
+
+app.post('/api/friends/chat-room', (req, res) => {
+  const { userToken, friendUsername, authVerifier } = req.body as {
+    userToken?: string;
+    friendUsername?: string;
+    authVerifier?: string;
+  };
+  const me = socialStore.getUserByToken(userToken || '');
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  const cleanFriend = (friendUsername || '').toLowerCase().trim().replace(/^@/, '');
+  const friend = socialStore.getUserByUsername(cleanFriend);
+  if (!friend || !socialStore.areFriends(me.username, cleanFriend)) {
+    res.status(403).json({ error: 'You must be accepted friends to open a private chat.' });
+    return;
+  }
+  if (!authVerifier || authVerifier.length < 16) {
+    res.status(400).json({ error: 'Invalid auth verifier.' });
+    return;
+  }
+  const pairKey = [me.username, cleanFriend].sort().join(':');
+  const hash = crypto.createHash('sha256').update(pairKey).digest('hex').slice(0, 8).toUpperCase();
+  const roomId = `CHAT-${hash}`;
+  const room = roomManager.getOrCreateFriendRoom({
+    id: roomId,
+    name: `${me.displayName} & ${friend.displayName}`,
+    authVerifier,
+    participantUsernames: [me.username, cleanFriend],
+  });
+  res.json({ roomId: room.id, roomName: room.name });
+});
+
+app.get('/api/push/vapid-key', (_req, res) => {
+  res.json({ publicKey: socialStore.getVapidPublicKey() });
+});
+
+app.post('/api/push/subscribe', async (req, res) => {
+  const { userToken, subscription } = req.body as {
+    userToken?: string;
+    subscription?: { endpoint?: string; keys?: { p256dh?: string; auth?: string } };
+  };
+  const me = socialStore.getUserByToken(userToken || '');
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  if (!subscription?.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
+    res.status(400).json({ error: 'Invalid push subscription.' });
+    return;
+  }
+  await socialStore.savePushSubscription(me.username, {
+    endpoint: subscription.endpoint,
+    keys: { p256dh: subscription.keys.p256dh, auth: subscription.keys.auth },
+  });
+  res.json({ ok: true });
 });
 
 // Serve static frontend in production
@@ -321,10 +761,44 @@ function loadMediaIntoRoom(
   broadcastParticipants(room);
 }
 
+const onlineSocialSockets = new Map<string, Set<WebSocket>>();
+
+function sendToSocialUser(username: string, payload: unknown): boolean {
+  const sockets = onlineSocialSockets.get(username.toLowerCase());
+  if (!sockets || sockets.size === 0) return false;
+  const serialized = JSON.stringify(payload);
+  let sent = false;
+  for (const sock of sockets) {
+    if (sock.readyState === 1) {
+      sock.send(serialized);
+      sent = true;
+    }
+  }
+  return sent;
+}
+
+function broadcastPresenceToFriends(username: string, online: boolean): void {
+  const friends = socialStore.getFriendsForUser(username);
+  const lastSeen = socialStore.getUserByUsername(username)?.lastSeen || Date.now();
+  for (const f of friends) {
+    if (f.status === 'accepted') {
+      sendToSocialUser(f.username, {
+        type: 'friend:presence',
+        username,
+        online,
+        lastSeen,
+      });
+    }
+  }
+}
+
 wss.on('connection', (ws: WebSocket, req) => {
   req.socket?.setNoDelay?.(true);
   let currentRoom: Room | null = null;
   let currentPeer: PeerConnection | null = null;
+  let waitingRoom: Room | null = null;
+  let waitingId: string | null = null;
+  let socialUsername: string | null = null;
   let intentionalLeave = false;
 
   ws.on('message', (raw) => {
@@ -340,6 +814,103 @@ wss.on('connection', (ws: WebSocket, req) => {
     if (msg.type === 'sync:ping') {
       if (typeof msg.t0 === 'number' && Number.isFinite(msg.t0)) {
         ws.send(JSON.stringify({ type: 'sync:pong', t0: msg.t0, serverTime: Date.now() }));
+      }
+      return;
+    }
+
+    if (msg.type === 'social:auth') {
+      const user = socialStore.getUserByToken(msg.userToken);
+      if (user && user.username === msg.username.toLowerCase().trim()) {
+        socialUsername = user.username;
+        if (currentPeer) {
+          currentPeer.username = socialUsername;
+          if (currentRoom?.participantUsernames?.includes(socialUsername)) {
+            const sentIds = new Set<string>();
+            const feed = currentRoom.recentFeed ?? [];
+            for (const item of feed) {
+              if (item.kind === 'chat') {
+                sentIds.add(item.envelope.id);
+                ws.send(JSON.stringify({ type: 'chat:message', envelope: item.envelope }));
+              } else {
+                ws.send(JSON.stringify({ type: 'system:notice', text: item.text, timestamp: item.timestamp }));
+              }
+            }
+            const missed = currentRoom.pendingEnvelopes?.get(socialUsername) ?? [];
+            currentRoom.pendingEnvelopes?.delete(socialUsername);
+            for (const env of missed) {
+              if (sentIds.has(env.id)) continue;
+              ws.send(JSON.stringify({ type: 'chat:message', envelope: env }));
+            }
+          }
+        }
+        let set = onlineSocialSockets.get(socialUsername);
+        if (!set) {
+          set = new Set();
+          onlineSocialSockets.set(socialUsername, set);
+        }
+        set.add(ws);
+        socialStore.markOnline(socialUsername);
+        broadcastPresenceToFriends(socialUsername, true);
+
+        const queued = socialStore.popOfflineDms(socialUsername);
+        for (const dm of queued) {
+          ws.send(JSON.stringify({ type: 'dm:receive', ...dm }));
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'dm:send') {
+      if (!socialUsername) return;
+      const target = msg.toUsername.toLowerCase().trim();
+      if (!socialStore.areFriends(socialUsername, target)) return;
+      const dmPayload = {
+        id: msg.id,
+        fromUsername: socialUsername,
+        toUsername: target,
+        timestamp: msg.timestamp || Date.now(),
+        iv: msg.iv,
+        ciphertext: msg.ciphertext,
+      };
+      const delivered = sendToSocialUser(target, { type: 'dm:receive', ...dmPayload });
+      if (!delivered) {
+        void socialStore.queueOfflineDm(dmPayload);
+      }
+      const sender = socialStore.getUserByUsername(socialUsername);
+      void socialStore.sendPushToUser(target, {
+        title: sender?.displayName || `@${socialUsername}`,
+        body: 'Sent you an encrypted direct message',
+        url: '/',
+        tag: `dm-${socialUsername}`,
+      });
+      return;
+    }
+
+    if (msg.type === 'room:invite') {
+      if (!socialUsername) return;
+      const target = msg.toUsername.toLowerCase().trim();
+      if (!socialStore.areFriends(socialUsername, target)) return;
+      const sender = socialStore.getUserByUsername(socialUsername);
+      const invitePayload = {
+        fromUsername: socialUsername,
+        fromDisplayName: sender?.displayName || `@${socialUsername}`,
+        roomId: msg.roomId,
+        roomName: sanitizeText(msg.roomName, 60, 'SyncWave Party'),
+        secret: msg.secret,
+        chatOnly: Boolean(msg.chatOnly),
+      };
+      const delivered = sendToSocialUser(target, { type: 'room:invite', ...invitePayload });
+      const joinPath = msg.chatOnly
+        ? `/?chatWith=${encodeURIComponent(socialUsername)}`
+        : `/?room=${encodeURIComponent(msg.roomId)}${msg.secret ? `&key=${encodeURIComponent(msg.secret)}` : ''}`;
+      void socialStore.sendPushToUser(target, {
+        title: msg.chatOnly ? invitePayload.fromDisplayName : `${invitePayload.fromDisplayName} invited you!`,
+        body: msg.chatOnly ? 'Opened a Private Chat with you' : `Tap to join "${invitePayload.roomName}"`,
+        url: joinPath,
+        tag: msg.chatOnly ? `chat-${socialUsername}` : `invite-${msg.roomId}`,
+      });
+      if (!delivered && msg.chatOnly) {
+        // already notified via Web Push above
       }
       return;
     }
@@ -365,12 +936,45 @@ wss.on('connection', (ws: WebSocket, req) => {
         return;
       }
 
-      if (room.settings.maxViewers && room.peers.size >= room.settings.maxViewers) {
-        ws.send(JSON.stringify({ type: 'room:error', code: 'FULL', message: `Party is full (${room.settings.maxViewers}/${room.settings.maxViewers} joined).` }));
+      const token = sanitizeText(msg.clientToken ?? '', 64) || nanoid(12);
+      const wasKicked = room.kickedTokens.has(token);
+      const wasAdmitted = room.admittedTokens.has(token);
+      const isFull = Boolean(room.settings.maxViewers && room.peers.size >= room.settings.maxViewers);
+
+      if (wasKicked || (!wasAdmitted && isFull)) {
+        const wId = nanoid(10);
+        const reason: 'full' | 'removed' = wasKicked ? 'removed' : 'full';
+        room.waitingPeers.set(wId, {
+          id: wId,
+          ws,
+          displayName: sanitizeText(msg.displayName, 24, 'Guest'),
+          clientToken: token,
+          reason,
+        });
+        waitingRoom = room;
+        waitingId = wId;
+        ws.send(
+          JSON.stringify({
+            type: 'room:waiting',
+            reason,
+            message: wasKicked
+              ? 'You were removed earlier. Waiting for the host to admit you…'
+              : `Party is full (${room.settings.maxViewers}/${room.settings.maxViewers}). Waiting for the host to admit you…`,
+          }),
+        );
+        const hostPeer = room.peers.get(room.hostId);
+        if (hostPeer) {
+          roomManager.sendToPeer(hostPeer, {
+            type: 'room:knock-request',
+            waitingId: wId,
+            displayName: sanitizeText(msg.displayName, 24, 'Guest'),
+            reason,
+          });
+        }
         return;
       }
 
-      const peer = roomManager.addPeer(room, ws, msg.displayName);
+      const peer = roomManager.addPeer(room, ws, msg.displayName, token);
       currentRoom = room;
       currentPeer = peer;
 
@@ -391,10 +995,16 @@ wss.on('connection', (ws: WebSocket, req) => {
 
       broadcastParticipants(room, peer.id);
 
+      const joinText = `${peer.displayName} joined the party`;
+      const joinTs = Date.now();
+      if (room.recentFeed) {
+        room.recentFeed.push({ kind: 'notice', id: `notice-${joinTs}`, text: joinText, timestamp: joinTs });
+        if (room.recentFeed.length > 40) room.recentFeed.shift();
+      }
       roomManager.broadcast(room, {
         type: 'system:notice',
-        text: `${peer.displayName} joined the party`,
-        timestamp: Date.now(),
+        text: joinText,
+        timestamp: joinTs,
       });
       return;
     }
@@ -557,17 +1167,58 @@ wss.on('connection', (ws: WebSocket, req) => {
           return;
         }
 
+        const chatEnvelope = {
+          id: sanitizeText(env.id, 64),
+          senderId: currentPeer.id,
+          senderName: currentPeer.displayName,
+          senderUsername: currentPeer.username || socialUsername || undefined,
+          timestamp: typeof env.timestamp === 'number' ? env.timestamp : Date.now(),
+          iv: env.iv,
+          ciphertext: env.ciphertext,
+        };
+
         roomManager.broadcast(currentRoom, {
           type: 'chat:message',
-          envelope: {
-            id: sanitizeText(env.id, 64),
-            senderId: currentPeer.id,
-            senderName: currentPeer.displayName,
-            timestamp: typeof env.timestamp === 'number' ? env.timestamp : Date.now(),
-            iv: env.iv,
-            ciphertext: env.ciphertext,
-          },
+          envelope: chatEnvelope,
         });
+
+        // If this is a friend Private Chat room, store in ephemeral recent buffer & queue/push if away
+        if (currentRoom.participantUsernames) {
+          if (currentRoom.recentFeed) {
+            currentRoom.recentFeed.push({ kind: 'chat', envelope: chatEnvelope });
+            if (currentRoom.recentFeed.length > 40) currentRoom.recentFeed.shift();
+          }
+          if (currentRoom.recentEnvelopes) {
+            currentRoom.recentEnvelopes.push(chatEnvelope);
+            if (currentRoom.recentEnvelopes.length > 30) {
+              currentRoom.recentEnvelopes.shift();
+            }
+          }
+          const senderName = (currentPeer.username || socialUsername || '').toLowerCase();
+          for (const targetUsername of currentRoom.participantUsernames) {
+            if (targetUsername === senderName) continue;
+            const targetPeer = Array.from(currentRoom.peers.values()).find(
+              (p) => p.username === targetUsername,
+            );
+            if (!targetPeer && currentRoom.pendingEnvelopes) {
+              const list = currentRoom.pendingEnvelopes.get(targetUsername) ?? [];
+              list.push(chatEnvelope);
+              if (list.length > 100) list.shift();
+              currentRoom.pendingEnvelopes.set(targetUsername, list);
+            }
+            if (!targetPeer || !targetPeer.inChat) {
+              const chatTargetUrl = senderName
+                ? `/?chatWith=${encodeURIComponent(senderName)}`
+                : `/?room=${encodeURIComponent(currentRoom.id)}`;
+              void socialStore.sendPushToUser(targetUsername, {
+                title: currentPeer.displayName,
+                body: 'Sent you a message in Private Chat',
+                url: chatTargetUrl,
+                tag: `chat-${currentRoom.id}`,
+              });
+            }
+          }
+        }
         break;
       }
 
@@ -649,11 +1300,101 @@ wss.on('connection', (ws: WebSocket, req) => {
         if (msg.targetId === currentPeer.id) return;
         const target = currentRoom.peers.get(msg.targetId);
         if (!target) return;
+        currentRoom.kickedTokens.add(target.clientToken);
+        currentRoom.admittedTokens.delete(target.clientToken);
         roomManager.sendToPeer(target, {
           type: 'room:kicked',
           reason: 'Removed by the host.',
         });
         target.ws.close(4003, 'Kicked by host');
+        break;
+      }
+
+      case 'room:admit': {
+        if (currentPeer.id !== currentRoom.hostId) return;
+        const waiting = currentRoom.waitingPeers.get(msg.waitingId);
+        if (!waiting) return;
+
+        if (msg.kickPeerId && msg.kickPeerId !== currentPeer.id) {
+          const toKick = currentRoom.peers.get(msg.kickPeerId);
+          if (toKick) {
+            currentRoom.kickedTokens.add(toKick.clientToken);
+            currentRoom.admittedTokens.delete(toKick.clientToken);
+            roomManager.sendToPeer(toKick, {
+              type: 'room:kicked',
+              reason: 'Removed by the host to make room.',
+            });
+            toKick.ws.close(4003, 'Removed by host');
+            roomManager.removePeer(currentRoom, toKick.id, true);
+          }
+        }
+
+        if (
+          currentRoom.settings.maxViewers &&
+          currentRoom.peers.size >= currentRoom.settings.maxViewers
+        ) {
+          roomManager.sendToPeer(currentPeer, {
+            type: 'room:error',
+            code: 'FULL',
+            message: 'Room is still full. Select someone to remove first.',
+          });
+          return;
+        }
+
+        currentRoom.waitingPeers.delete(waiting.id);
+        const admittedPeer = roomManager.addPeer(
+          currentRoom,
+          waiting.ws,
+          waiting.displayName,
+          waiting.clientToken,
+        );
+        // Notify host that knock is resolved
+        roomManager.sendToPeer(currentPeer, {
+          type: 'room:knock-resolved',
+          waitingId: waiting.id,
+        });
+        roomManager.sendToPeer(admittedPeer, {
+          type: 'room:joined',
+          roomId: currentRoom.id,
+          roomName: currentRoom.name,
+          visibility: currentRoom.visibility,
+          participantId: admittedPeer.id,
+          hostId: currentRoom.hostId,
+          partyStarted: currentRoom.partyStarted,
+          settings: { ...currentRoom.settings },
+          playbackState: currentRoom.playbackState,
+          participants: roomManager.getParticipantList(currentRoom),
+          queue: [...currentRoom.queue],
+          subtitleTrack: currentRoom.subtitleTrack,
+        });
+        broadcastParticipants(currentRoom, admittedPeer.id);
+        roomManager.broadcast(currentRoom, {
+          type: 'system:notice',
+          text: `${admittedPeer.displayName} joined the party`,
+          timestamp: Date.now(),
+        });
+        break;
+      }
+
+      case 'room:decline': {
+        if (currentPeer.id !== currentRoom.hostId) return;
+        const waiting = currentRoom.waitingPeers.get(msg.waitingId);
+        if (!waiting) return;
+        currentRoom.waitingPeers.delete(waiting.id);
+        if (waiting.ws.readyState === 1) {
+          waiting.ws.send(
+            JSON.stringify({
+              type: 'room:error',
+              code: 'UNAUTHORIZED',
+              message: 'The host declined your request to join.',
+            }),
+          );
+          waiting.ws.close(4003, 'Declined by host');
+        }
+        roomManager.sendToPeer(currentPeer, {
+          type: 'room:knock-resolved',
+          waitingId: waiting.id,
+        });
         break;
       }
 
@@ -879,25 +1620,71 @@ wss.on('connection', (ws: WebSocket, req) => {
         });
         break;
       }
+
+      case 'room:rename': {
+        const isFriendChat = Boolean(currentRoom.participantUsernames);
+        if (currentPeer.id !== currentRoom.hostId && !isFriendChat) return;
+        const newName = sanitizeText(msg.name, 60);
+        if (!newName) return;
+        currentRoom.name = newName;
+        roomManager.broadcast(currentRoom, {
+          type: 'room:renamed',
+          roomName: newName,
+        });
+        const renameText = `${currentPeer.displayName} renamed the chat to "${newName}"`;
+        const renameTs = Date.now();
+        if (currentRoom.recentFeed) {
+          currentRoom.recentFeed.push({ kind: 'notice', id: `notice-${renameTs}`, text: renameText, timestamp: renameTs });
+          if (currentRoom.recentFeed.length > 40) currentRoom.recentFeed.shift();
+        }
+        roomManager.broadcast(currentRoom, {
+          type: 'system:notice',
+          text: renameText,
+          timestamp: renameTs,
+        });
+        break;
+      }
     }
   });
 
   ws.on('close', () => {
+    if (socialUsername) {
+      const set = onlineSocialSockets.get(socialUsername);
+      if (set) {
+        set.delete(ws);
+        if (set.size === 0) onlineSocialSockets.delete(socialUsername);
+      }
+      const wentOffline = socialStore.markOffline(socialUsername);
+      if (wentOffline) {
+        broadcastPresenceToFriends(socialUsername, false);
+      }
+    }
+    if (waitingRoom && waitingId) {
+      waitingRoom.waitingPeers.delete(waitingId);
+    }
     if (currentRoom && currentPeer) {
       const leftName = currentPeer.displayName;
       const room = currentRoom;
       roomManager.removePeer(room, currentPeer.id, intentionalLeave);
       if (room.peers.size > 0) {
         broadcastParticipants(room);
+        const leftText = `${leftName} left the party`;
+        const leftTs = Date.now();
+        if (room.recentFeed) {
+          room.recentFeed.push({ kind: 'notice', id: `notice-${leftTs}`, text: leftText, timestamp: leftTs });
+          if (room.recentFeed.length > 40) room.recentFeed.shift();
+        }
         roomManager.broadcast(room, {
           type: 'system:notice',
-          text: `${leftName} left the party`,
-          timestamp: Date.now(),
+          text: leftText,
+          timestamp: leftTs,
         });
       }
     }
   });
 });
+
+void socialStore.init();
 
 server.listen(PORT, () => {
   console.log(`SyncWave server listening on http://localhost:${PORT}`);

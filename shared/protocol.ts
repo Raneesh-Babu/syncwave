@@ -31,6 +31,7 @@ export interface SubtitleTrackPayload {
 export interface ParticipantInfo {
   id: string;
   displayName: string;
+  username?: string;
   isHost: boolean;
   rttMs: number | null;
   driftMs: number | null;
@@ -47,6 +48,7 @@ export interface EncryptedChatEnvelope {
   id: string;
   senderId: string;
   senderName: string;
+  senderUsername?: string;
   timestamp: number;
   iv: string;
   ciphertext: string;
@@ -62,6 +64,7 @@ export interface PublicRoomSummary {
   partyStarted: boolean;
   sourceType: MediaSourceType;
   sourceTitle: string;
+  previewImage?: string;
   currentPosition: number;
   createdAt: number;
 }
@@ -73,6 +76,36 @@ export interface ScheduledParty {
   scheduledAt: string;
   rsvpCount: number;
   sourceTitle?: string;
+  previewImage?: string;
+}
+
+export type PublicKeyJwk = Record<string, unknown>;
+
+export interface FriendEntry {
+  username: string;
+  displayName: string;
+  publicKeyJwk: PublicKeyJwk;
+  status: 'accepted' | 'pending_in' | 'pending_out';
+  online: boolean;
+  lastSeen: number;
+}
+
+export interface DirectMessagePayload {
+  id: string;
+  fromUsername: string;
+  toUsername: string;
+  timestamp: number;
+  iv: string;
+  ciphertext: string;
+}
+
+export interface RoomInvitePayload {
+  fromUsername: string;
+  fromDisplayName: string;
+  roomId: string;
+  roomName: string;
+  secret?: string;
+  chatOnly?: boolean;
 }
 
 export interface RoomSettingsPayload {
@@ -105,6 +138,7 @@ export type ClientMessage =
       roomId: string;
       displayName: string;
       authVerifier?: string;
+      clientToken?: string;
     }
   | {
       type: 'sync:ping';
@@ -155,6 +189,15 @@ export type ClientMessage =
   | {
       type: 'room:kick';
       targetId: string;
+    }
+  | {
+      type: 'room:admit';
+      waitingId: string;
+      kickPeerId?: string;
+    }
+  | {
+      type: 'room:decline';
+      waitingId: string;
     }
   | {
       type: 'room:end';
@@ -226,6 +269,31 @@ export type ClientMessage =
     }
   | {
       type: 'chat:clear';
+    }
+  | {
+      type: 'social:auth';
+      userToken: string;
+      username: string;
+    }
+  | {
+      type: 'dm:send';
+      toUsername: string;
+      id: string;
+      iv: string;
+      ciphertext: string;
+      timestamp: number;
+    }
+  | {
+      type: 'room:invite';
+      toUsername: string;
+      roomId: string;
+      roomName: string;
+      secret?: string;
+      chatOnly?: boolean;
+    }
+  | {
+      type: 'room:rename';
+      name: string;
     };
 
 export type ServerMessage =
@@ -259,6 +327,21 @@ export type ServerMessage =
   | {
       type: 'room:ended';
       reason: string;
+    }
+  | {
+      type: 'room:waiting';
+      reason: 'full' | 'removed';
+      message: string;
+    }
+  | {
+      type: 'room:knock-request';
+      waitingId: string;
+      displayName: string;
+      reason: 'full' | 'removed';
+    }
+  | {
+      type: 'room:knock-resolved';
+      waitingId: string;
     }
   | {
       type: 'sync:pong';
@@ -332,4 +415,35 @@ export type ServerMessage =
     }
   | {
       type: 'chat:clear';
+    }
+  | {
+      type: 'friend:presence';
+      username: string;
+      online: boolean;
+      lastSeen: number;
+    }
+  | {
+      type: 'friend:update';
+    }
+  | {
+      type: 'room:renamed';
+      roomName: string;
+    }
+  | {
+      type: 'dm:receive';
+      id: string;
+      fromUsername: string;
+      toUsername: string;
+      timestamp: number;
+      iv: string;
+      ciphertext: string;
+    }
+  | {
+      type: 'room:invite';
+      fromUsername: string;
+      fromDisplayName: string;
+      roomId: string;
+      roomName: string;
+      secret?: string;
+      chatOnly?: boolean;
     };

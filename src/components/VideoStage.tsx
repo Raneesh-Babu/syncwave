@@ -119,6 +119,9 @@ interface VideoStageProps {
   recentMessages: DecryptedChatItem[];
   bufferingPeerNames?: string[];
   isSomeoneSpeaking?: boolean;
+  audioMode?: boolean;
+  roomName?: string;
+  onProgressUpdate?: (currentTime: number, duration: number) => void;
   onLocalFileSelected: (file: File) => void;
   onSubtitleSelected: (track: SubtitleTrackPayload | null) => void;
   onPlaybackAction: (action: 'play' | 'pause' | 'seek' | 'rate', position: number, playbackRate?: number) => void;
@@ -139,6 +142,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   recentMessages,
   bufferingPeerNames = [],
   isSomeoneSpeaking = false,
+  audioMode = false,
+  roomName = 'SyncWave',
+  onProgressUpdate,
   onLocalFileSelected,
   onSubtitleSelected,
   onPlaybackAction,
@@ -208,6 +214,145 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const suppressSeek = (ms = 550) => {
     ignoreSeekUntilRef.current = Math.max(ignoreSeekUntilRef.current, Date.now() + ms);
   };
+
+  // Background Lock-Screen & Notification Controls (Media Session API)
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || playbackState.sourceType === 'none') return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: playbackState.sourceTitle || 'Synced Media',
+        artist: `SyncWave • ${roomName}`,
+        album: audioMode ? 'Audio Mode' : 'Watch Party',
+      });
+      navigator.mediaSession.playbackState = playbackState.isPlaying ? 'playing' : 'paused';
+
+      const safeSetHandler = (
+        action: MediaSessionAction,
+        handler: MediaSessionActionHandler | null,
+      ) => {
+        try {
+          navigator.mediaSession.setActionHandler(action, handler);
+        } catch {
+          // unsupported action on this browser
+        }
+      };
+
+      if (canControl) {
+        safeSetHandler('play', () => {
+          const pos = computeTargetPosition(playbackStateRef.current, clockSync.getEstimatedServerNow());
+          lastUserActionAtRef.current = Date.now();
+          if (playbackStateRef.current.sourceType === 'youtube' && ytPlayerRef.current) {
+            suppressPlay(550);
+            ytPlayerRef.current.playVideo();
+          } else if (videoRef.current) {
+            suppressPlay(500);
+            videoRef.current.play().catch(() => {});
+          }
+          onPlaybackAction('play', pos);
+        });
+        safeSetHandler('pause', () => {
+          const pos = computeTargetPosition(playbackStateRef.current, clockSync.getEstimatedServerNow());
+          lastUserActionAtRef.current = Date.now();
+          if (playbackStateRef.current.sourceType === 'youtube' && ytPlayerRef.current) {
+            suppressPause(550);
+            ytPlayerRef.current.pauseVideo();
+          } else if (videoRef.current) {
+            suppressPause(500);
+            videoRef.current.pause();
+          }
+          onPlaybackAction('pause', pos);
+        });
+        safeSetHandler('seekbackward', (details) => {
+          const offset = details.seekOffset ?? 10;
+          const cur = computeTargetPosition(playbackStateRef.current, clockSync.getEstimatedServerNow());
+          const next = Math.max(0, cur - offset);
+          lastUserActionAtRef.current = Date.now();
+          if (playbackStateRef.current.sourceType === 'youtube' && ytPlayerRef.current) {
+            suppressSeek(700);
+            ytPlayerRef.current.seekTo(next, true);
+          } else if (videoRef.current) {
+            suppressSeek(650);
+            videoRef.current.currentTime = next;
+          }
+          onPlaybackAction('seek', next);
+        });
+        safeSetHandler('seekforward', (details) => {
+          const offset = details.seekOffset ?? 10;
+          const cur = computeTargetPosition(playbackStateRef.current, clockSync.getEstimatedServerNow());
+          const next = cur + offset;
+          lastUserActionAtRef.current = Date.now();
+          if (playbackStateRef.current.sourceType === 'youtube' && ytPlayerRef.current) {
+            suppressSeek(700);
+            ytPlayerRef.current.seekTo(next, true);
+          } else if (videoRef.current) {
+            suppressSeek(650);
+            videoRef.current.currentTime = next;
+          }
+          onPlaybackAction('seek', next);
+        });
+        safeSetHandler('seekto', (details) => {
+          if (typeof details.seekTime !== 'number' || !Number.isFinite(details.seekTime)) return;
+          const next = Math.max(0, details.seekTime);
+          lastUserActionAtRef.current = Date.now();
+          if (playbackStateRef.current.sourceType === 'youtube' && ytPlayerRef.current) {
+            suppressSeek(700);
+            ytPlayerRef.current.seekTo(next, true);
+          } else if (videoRef.current) {
+            suppressSeek(650);
+            videoRef.current.currentTime = next;
+          }
+          onPlaybackAction('seek', next);
+        });
+      } else {
+        safeSetHandler('play', null);
+        safeSetHandler('pause', null);
+        safeSetHandler('seekbackward', null);
+        safeSetHandler('seekforward', null);
+        safeSetHandler('seekto', null);
+      }
+    } catch {
+      // ignore if MediaSession unavailable
+    }
+  }, [
+    playbackState.sourceType,
+    playbackState.sourceTitle,
+    playbackState.isPlaying,
+    audioMode,
+    roomName,
+    canControl,
+    clockSync,
+    onPlaybackAction,
+  ]);
+
+  // Update MediaSession position state + Audio Mini-Bar progress every 1s
+  useEffect(() => {
+    if (playbackState.sourceType === 'none') return;
+    const timer = setInterval(() => {
+      let cur = 0;
+      let dur = 0;
+      if (playbackState.sourceType === 'youtube' && ytPlayerRef.current) {
+        cur = ytPlayerRef.current.getCurrentTime?.() ?? 0;
+        const player = ytPlayerRef.current as YTPlayer & { getDuration?: () => number };
+        dur = player.getDuration?.() ?? 0;
+      } else if (videoRef.current) {
+        cur = videoRef.current.currentTime || 0;
+        dur = Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : 0;
+      }
+      onProgressUpdate?.(cur, dur);
+      if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function' && dur > 0 && Number.isFinite(dur)) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: dur,
+            playbackRate: playbackState.playbackRate || 1,
+            position: Math.min(dur, Math.max(0, cur)),
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [playbackState.sourceType, playbackState.playbackRate, onProgressUpdate]);
 
   // Convert subtitleTrack VTT text (with optional delay offset) to a Blob URL for HTML5 <track>
   useEffect(() => {
@@ -1010,11 +1155,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           : undefined
       }
       className={
-        isInAppMiniPip
-          ? `video-stage-surface fixed ${pipWidthClass} aspect-video bg-[#05070B] rounded-xl overflow-hidden border border-[#00E5FF]/50 shadow-2xl z-50 cursor-grab active:cursor-grabbing select-none`
-          : `video-stage-surface relative w-full aspect-video max-h-[28vh] sm:max-h-none bg-[#05070B] rounded-2xl overflow-hidden border transition-colors ${
-              dragOver ? 'border-indigo-400 bg-indigo-950/20' : 'border-white/10'
-            } shadow-2xl`
+        audioMode
+          ? 'video-stage-surface fixed -left-[9999px] top-0 w-px h-px overflow-hidden opacity-0 pointer-events-none'
+          : isInAppMiniPip
+            ? `video-stage-surface fixed ${pipWidthClass} aspect-video bg-[#05070B] rounded-xl overflow-hidden border border-[#00E5FF]/50 shadow-2xl z-50 cursor-grab active:cursor-grabbing select-none`
+            : `video-stage-surface relative w-full aspect-video max-h-[28vh] sm:max-h-none bg-[#05070B] rounded-2xl overflow-hidden border transition-colors ${
+                dragOver ? 'border-indigo-400 bg-indigo-950/20' : 'border-white/10'
+              } shadow-2xl`
       }
       onDragOver={(e) => {
         e.preventDefault();

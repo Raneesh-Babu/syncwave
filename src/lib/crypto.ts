@@ -188,3 +188,123 @@ export async function decryptChatPayload(
   }
   return { text: raw };
 }
+
+const IDENTITY_KEY_STORAGE = 'syncwave:ecdhKeyPair';
+
+export async function getOrCreateIdentityKeyPair(): Promise<{
+  publicKeyJwk: JsonWebKey;
+  privateKey: CryptoKey;
+}> {
+  try {
+    const raw = localStorage.getItem(IDENTITY_KEY_STORAGE);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { pub: JsonWebKey; priv: JsonWebKey };
+      if (parsed?.pub && parsed?.priv) {
+        const privateKey = await crypto.subtle.importKey(
+          'jwk',
+          parsed.priv,
+          { name: 'ECDH', namedCurve: 'P-256' },
+          true,
+          ['deriveKey', 'deriveBits'],
+        );
+        return { publicKeyJwk: parsed.pub, privateKey };
+      }
+    }
+  } catch {
+    // regenerate if corrupt
+  }
+
+  const pair = await crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    true,
+    ['deriveKey', 'deriveBits'],
+  );
+  const publicKeyJwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  const privateKeyJwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+  try {
+    localStorage.setItem(IDENTITY_KEY_STORAGE, JSON.stringify({ pub: publicKeyJwk, priv: privateKeyJwk }));
+  } catch {
+    // ignore storage quota
+  }
+  return { publicKeyJwk, privateKey: pair.privateKey };
+}
+
+export async function deriveDmSharedKey(
+  myPrivateKey: CryptoKey,
+  peerPublicKeyJwk: Record<string, unknown>,
+): Promise<CryptoKey> {
+  const peerPub = await crypto.subtle.importKey(
+    'jwk',
+    peerPublicKeyJwk as JsonWebKey,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    [],
+  );
+  return crypto.subtle.deriveKey(
+    { name: 'ECDH', public: peerPub },
+    myPrivateKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt'],
+  );
+}
+
+export async function encryptDmMessage(
+  key: CryptoKey,
+  fromUsername: string,
+  toUsername: string,
+  timestamp: number,
+  text: string,
+): Promise<{ iv: string; ciphertext: string }> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const pairId = [fromUsername.toLowerCase(), toUsername.toLowerCase()].sort().join(':');
+  const aad = encoder.encode(`${pairId}:${timestamp}`);
+  const cipherBuf = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad },
+    key,
+    encoder.encode(text),
+  );
+  return {
+    iv: toBase64(iv),
+    ciphertext: toBase64(new Uint8Array(cipherBuf)),
+  };
+}
+
+export async function decryptDmMessage(
+  key: CryptoKey,
+  fromUsername: string,
+  toUsername: string,
+  timestamp: number,
+  ivB64: string,
+  ciphertextB64: string,
+): Promise<string> {
+  const iv = fromBase64(ivB64);
+  const cipherBytes = fromBase64(ciphertextB64);
+  const pairId = [fromUsername.toLowerCase(), toUsername.toLowerCase()].sort().join(':');
+  const aad = encoder.encode(`${pairId}:${timestamp}`);
+  const plainBuf = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: iv as BufferSource, additionalData: aad },
+    key,
+    cipherBytes as BufferSource,
+  );
+  return decoder.decode(plainBuf);
+}
+
+export async function deriveFriendRoomSecret(
+  myPrivateKey: CryptoKey,
+  peerPublicKeyJwk: Record<string, unknown>,
+): Promise<string> {
+  const peerPub = await crypto.subtle.importKey(
+    'jwk',
+    peerPublicKeyJwk as JsonWebKey,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    [],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'ECDH', public: peerPub },
+    myPrivateKey,
+    256,
+  );
+  return toBase64(new Uint8Array(bits)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}

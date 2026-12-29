@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Crown,
+  ExternalLink,
   Eye,
   EyeOff,
   ImagePlus,
@@ -46,6 +47,7 @@ export interface DecryptedChatItem {
   kind: 'chat' | 'system';
   senderId?: string;
   senderName?: string;
+  senderUsername?: string;
   text: string;
   imageDataUrl?: string;
   imageName?: string;
@@ -65,6 +67,98 @@ export interface DecryptedChatItem {
   timestamp: number;
   verifiedE2ee?: boolean;
 }
+
+interface LinkPreviewData {
+  url: string;
+  title: string;
+  description?: string;
+  image?: string;
+  siteName?: string;
+}
+
+const linkPreviewMemoryCache = new Map<string, LinkPreviewData | null>();
+const linkPreviewPending = new Map<string, Promise<LinkPreviewData | null>>();
+
+function fetchLinkPreviewCached(url: string): Promise<LinkPreviewData | null> {
+  if (linkPreviewMemoryCache.has(url)) {
+    return Promise.resolve(linkPreviewMemoryCache.get(url) ?? null);
+  }
+  const existing = linkPreviewPending.get(url);
+  if (existing) return existing;
+  const req = fetch(`/api/link-preview?url=${encodeURIComponent(url)}`)
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data: LinkPreviewData | null) => {
+      const valid = data && data.title ? data : null;
+      linkPreviewMemoryCache.set(url, valid);
+      linkPreviewPending.delete(url);
+      return valid;
+    })
+    .catch(() => {
+      linkPreviewMemoryCache.set(url, null);
+      linkPreviewPending.delete(url);
+      return null;
+    });
+  linkPreviewPending.set(url, req);
+  return req;
+}
+
+const LinkPreviewCard: React.FC<{ url: string; isLight?: boolean }> = React.memo(({ url, isLight }) => {
+  const [preview, setPreview] = useState<LinkPreviewData | null>(() =>
+    linkPreviewMemoryCache.has(url) ? (linkPreviewMemoryCache.get(url) ?? null) : null,
+  );
+
+  useEffect(() => {
+    if (linkPreviewMemoryCache.has(url)) {
+      const cached = linkPreviewMemoryCache.get(url) ?? null;
+      if (preview !== cached) setPreview(cached);
+      return;
+    }
+    let cancelled = false;
+    void fetchLinkPreviewCached(url).then((valid) => {
+      if (!cancelled) setPreview(valid);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [url]);
+
+  if (!preview) return null;
+
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      onClick={(e) => e.stopPropagation()}
+      className={`mb-1.5 flex items-center gap-2.5 rounded-xl border p-2 text-left transition-colors ${
+        isLight
+          ? 'bg-slate-50 border-slate-200 hover:bg-slate-100 text-slate-800'
+          : 'bg-[#090D16]/85 border-white/10 hover:border-[#00E5FF]/40 text-slate-200'
+      }`}
+    >
+      {preview.image && (
+        <img
+          src={preview.image}
+          alt={preview.title}
+          loading="lazy"
+          className="w-14 h-14 rounded-lg object-cover shrink-0 bg-black/30"
+        />
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-[#00E5FF] font-semibold">
+          <span className="truncate">{preview.siteName || 'Link'}</span>
+          <ExternalLink className="w-2.5 h-2.5 shrink-0" />
+        </div>
+        <p className="text-xs font-semibold truncate">{preview.title}</p>
+        {preview.description && (
+          <p className={`text-[11px] line-clamp-2 ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+            {preview.description}
+          </p>
+        )}
+      </div>
+    </a>
+  );
+});
 
 interface ChatPanelProps {
   messages: DecryptedChatItem[];
@@ -810,9 +904,30 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     const isSpoiler = settings.blockSpoilers && /\|\|.+?\|\|/.test(text);
     const cleanedText = isSpoiler ? text.replace(/\|\|(.+?)\|\|/g, '$1') : text;
     const isRevealed = revealedSpoilers.has(msgId);
+    const firstUrlMatch = cleanedText.match(/https?:\/\/[^\s<>"']+/i);
+    const firstUrl = firstUrlMatch ? firstUrlMatch[0].replace(/[),.!?;:]+$/, '') : null;
 
-    const parts = cleanedText.split(/(@?(?:\d+:)?\d{1,2}:\d{2})/g);
+    const parts = cleanedText.split(/(https?:\/\/[^\s<>"']+|@?(?:\d+:)?\d{1,2}:\d{2})/gi);
     const rendered = parts.map((part, idx) => {
+      if (!part) return null;
+      if (/^https?:\/\//i.test(part)) {
+        const cleanHref = part.replace(/[),.!?;:]+$/, '');
+        const trailing = part.slice(cleanHref.length);
+        return (
+          <React.Fragment key={idx}>
+            <a
+              href={cleanHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="text-[#00E5FF] underline decoration-[#00E5FF]/60 hover:opacity-80 break-all"
+            >
+              {cleanHref}
+            </a>
+            {trailing}
+          </React.Fragment>
+        );
+      }
       const secs = parseTimestampToken(part);
       if (secs !== null && canControl) {
         return (
@@ -830,6 +945,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       return <React.Fragment key={idx}>{part}</React.Fragment>;
     });
 
+    const content = (
+      <>
+        {firstUrl && <LinkPreviewCard url={firstUrl} isLight={isLightChat} />}
+        {rendered}
+      </>
+    );
+
     if (isSpoiler && !isRevealed) {
       return (
         <button
@@ -838,11 +960,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           className="text-left blur-sm hover:blur-none transition-all cursor-pointer"
           title="Click to reveal spoiler"
         >
-          {rendered}
+          {content}
         </button>
       );
     }
-    return rendered;
+    return content;
   };
 
   const syncBadgeColor = (status: ParticipantInfo['syncStatus']) => {
@@ -1362,8 +1484,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           <div
             ref={feedRef}
             onScroll={handleFeedScroll}
-            className={`relative flex-1 overflow-y-auto space-y-3 min-h-0 transition-all ${
-              privateChatProtection ? 'px-3.5 pt-3.5 pb-8' : 'p-3.5'
+            className={`relative flex-1 overflow-y-auto min-h-0 transition-all ${
+              privateChatProtection ? 'px-3.5 pt-3.5 pb-8' : 'p-3.5 space-y-3'
             } ${
               privacyCurtain ? 'blur-xl opacity-10 pointer-events-none' : ''
             }`}
@@ -1436,7 +1558,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </div>
             )}
 
-            {(privateChatProtection ? messages : [...messages].reverse()).map((m) => {
+            {(() => {
+              const myUname = (() => {
+                try {
+                  const raw = localStorage.getItem('syncwave:socialProfile');
+                  return raw ? (JSON.parse(raw) as { username?: string }).username : undefined;
+                } catch {
+                  return undefined;
+                }
+              })();
+              const isMineFn = (item: DecryptedChatItem) =>
+                item.senderId === myId || (Boolean(myUname) && item.senderUsername === myUname);
+              const lastMyMsgId = [...messages].reverse().find((x) => x.kind !== 'system' && isMineFn(x))?.id;
+              return (privateChatProtection ? messages : [...messages].reverse()).map((m, idx, arr) => {
               if (m.kind === 'system') {
                 return (
                   <div key={m.id} className="flex justify-center py-0.5">
@@ -1453,7 +1587,20 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 );
               }
 
-              const isMe = m.senderId === myId;
+              const isMe = isMineFn(m);
+              const prevMsg = idx > 0 ? arr[idx - 1] : null;
+              const sameSenderAsPrev = Boolean(
+                prevMsg &&
+                  prevMsg.kind !== 'system' &&
+                  (prevMsg.senderId === m.senderId ||
+                    (Boolean(prevMsg.senderUsername) && prevMsg.senderUsername === m.senderUsername)),
+              );
+              const isGroupedWithPrev = Boolean(
+                privateChatProtection &&
+                  sameSenderAsPrev &&
+                  prevMsg &&
+                  m.timestamp - prevMsg.timestamp <= 60_000,
+              );
 
               if (privateChatProtection) {
                 const startReply = () => {
@@ -1499,33 +1646,39 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     onMouseDown={() => startLongPress(m, canDelete)}
                     onMouseUp={cancelLongPress}
                     onMouseLeave={cancelLongPress}
-                    className={`group space-y-0.5 rounded-xl transition-colors ${
+                    className={`group transition-colors ${
+                      isGroupedWithPrev
+                        ? 'mt-0 rounded-none'
+                        : `${idx > 0 ? 'mt-3' : ''} space-y-0.5 rounded-xl`
+                    } ${
                       highlightedMsgId === m.id ? (isLightChat ? 'bg-sky-50' : 'bg-sky-500/15') : ''
                     }`}
                   >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`text-[11px] font-bold uppercase tracking-wide ${
-                          isMe ? 'text-rose-500' : 'text-sky-500'
-                        }`}
-                      >
-                        {isMe ? 'ME' : m.senderName}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono ${
-                          isLightChat ? 'text-slate-400' : 'text-slate-500'
-                        }`}
-                      >
-                        {new Date(m.timestamp).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          hour12: false,
-                        })}
-                      </span>
-                    </div>
+                    {!isGroupedWithPrev && (
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[11px] font-bold uppercase tracking-wide ${
+                            isMe ? 'text-rose-500' : 'text-sky-500'
+                          }`}
+                        >
+                          {isMe ? 'ME' : m.senderName}
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono ${
+                            isLightChat ? 'text-slate-400' : 'text-slate-500'
+                          }`}
+                        >
+                          {new Date(m.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: false,
+                          })}
+                        </span>
+                      </div>
+                    )}
                     <div className="flex items-start justify-between gap-2">
                       <div
-                        className={`flex-1 min-w-0 pl-2.5 border-l-2 space-y-1.5 text-[15px] leading-snug ${
+                        className={`flex-1 min-w-0 pl-2.5 py-[2px] border-l-2 space-y-1 text-[15px] leading-[1.25] ${
                           isLightChat ? 'text-slate-900' : 'text-slate-100'
                         } ${
                           isMe ? 'border-rose-500' : 'border-sky-500'
@@ -1650,7 +1803,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         </div>
                       )}
                       </div>
-                      <div className="flex flex-col items-end gap-0.5 shrink-0 pt-0.5">
+                      <div className="flex items-center gap-1.5 shrink-0 pt-1">
                         <button
                           type="button"
                           onClick={startReply}
@@ -1658,10 +1811,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                         >
                           Reply
                         </button>
-                        {isMe && m.seenBy && m.seenBy.length > 0 && (
-                          <div className="text-[10px] font-semibold text-sky-500">
-                            ✓✓ Seen by {m.seenBy.join(', ')}
-                          </div>
+                        {isMe && m.id === lastMyMsgId && (
+                          <span
+                            className={`text-[11px] font-semibold leading-none ${
+                              m.seenBy && m.seenBy.length > 0 ? 'text-sky-500' : 'text-slate-400'
+                            }`}
+                            title={
+                              m.seenBy && m.seenBy.length > 0
+                                ? `Seen by ${m.seenBy.join(', ')}`
+                                : 'Sent'
+                            }
+                          >
+                            {m.seenBy && m.seenBy.length > 0 ? '✓✓' : '✓'}
+                          </span>
                         )}
                       </div>
                     </div>
@@ -1782,7 +1944,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </div>
                 </div>
               );
-            })}
+            });
+            })()}
           </div>
 
           {hasNewUnreadBelow && (

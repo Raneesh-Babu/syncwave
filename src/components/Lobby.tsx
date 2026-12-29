@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Activity,
   ArrowRight,
+  Ban,
   Bell,
   Bookmark,
   Calendar,
@@ -12,28 +13,57 @@ import {
   FileVideo,
   Globe,
   HardDrive,
+  ImagePlus,
   KeyRound,
   Lock,
+  MessageSquare,
   Moon,
   Plus,
   Search,
+  Send,
   Settings,
   Shield,
   Sparkles,
   Sun,
+  Trash2,
   User,
+  UserMinus,
+  UserPlus,
   Users,
   X,
   Youtube,
 } from 'lucide-react';
 import type {
+  FriendEntry,
   PublicRoomSummary,
+  RoomInvitePayload,
   RoomVisibility,
   ScheduledParty,
+  ServerMessage,
 } from '../../shared/protocol.ts';
-import { deriveAuthVerifier, generateSecureSecret } from '../lib/crypto.ts';
+import {
+  deriveAuthVerifier,
+  deriveFriendRoomSecret,
+  generateSecureSecret,
+  getOrCreateIdentityKeyPair,
+} from '../lib/crypto.ts';
 import { formatTime, parseMediaUrl } from '../lib/mediaUtils.ts';
+import {
+  appendDmHistory,
+  claimUniqueUsername,
+  clearSocialAccountLocal,
+  decryptIncomingDirectMessage,
+  encryptDirectMessageForFriend,
+  formatLastSeen,
+  getSavedSocialProfile,
+  subscribeToWebPush,
+  type DecryptedDm,
+  type SocialProfile,
+} from '../lib/socialClient.ts';
+import { compressImageToDataUrl } from '../lib/subtitleUtils.ts';
+import { playReceivePing } from '../lib/soundUtils.ts';
 import { useTheme } from '../lib/theme.ts';
+import { VersionHistoryModal } from './VersionHistoryModal.tsx';
 
 declare const __APP_BUILD_ID__: string;
 declare const __APP_BUILD_TIME__: string;
@@ -42,6 +72,7 @@ export interface JoinSessionPayload {
   roomId: string;
   displayName: string;
   secret?: string;
+  chatWith?: string;
 }
 
 interface LobbyProps {
@@ -67,7 +98,14 @@ export const Lobby: React.FC<LobbyProps> = ({
   onJoinRoom,
 }) => {
   const [theme, toggleTheme] = useTheme();
-  const [activeNav, setActiveNav] = useState<NavTab>('discover');
+  const [activeNav, setActiveNav] = useState<NavTab>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('tab') === 'friends' || params.get('chatWith') ? 'friends' : 'discover';
+  });
+  const [pendingChatWith, setPendingChatWith] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('chatWith');
+  });
   const [displayName, setDisplayName] = useState(
     () => localStorage.getItem('syncwave:name') || '',
   );
@@ -116,6 +154,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [visibility, setVisibility] = useState<RoomVisibility>('private');
   const [passphrase, setPassphrase] = useState(() => generateSecureSecret(10));
   const [initialMediaUrl, setInitialMediaUrl] = useState('');
+  const [previewImage, setPreviewImage] = useState<string | undefined>(undefined);
   const [maxViewers, setMaxViewers] = useState<number | null>(6);
   const [startInLobby, setStartInLobby] = useState(true);
   const [chatOnlyMode, setChatOnlyMode] = useState(false);
@@ -126,6 +165,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [showScheduleModal, setShowScheduleModal] = useState(false);
   const [schedTitle, setSchedTitle] = useState('');
   const [schedTime, setSchedTime] = useState('Tonight • 8:00 PM');
+  const [schedPreviewImage, setSchedPreviewImage] = useState<string | undefined>(undefined);
 
   // Live data
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
@@ -141,20 +181,374 @@ export const Lobby: React.FC<LobbyProps> = ({
 
   const [recentParties, setRecentParties] = useState<Array<{ id: string; name: string; at: number }>>(() => {
     try {
-      return JSON.parse(sessionStorage.getItem('syncwave:history') || '[]');
+      return JSON.parse(localStorage.getItem('syncwave:history') || '[]');
     } catch {
       return [];
     }
   });
 
-  const [friendNames, setFriendNames] = useState<string[]>(() => {
+  // Baserow Social Identity, Friends, Presence, DMs & Push
+  const [socialProfile, setSocialProfile] = useState<SocialProfile | null>(() => getSavedSocialProfile());
+  const [usernameInput, setUsernameInput] = useState('');
+  const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [claimingUsername, setClaimingUsername] = useState(false);
+  const [socialFriends, setSocialFriends] = useState<FriendEntry[]>([]);
+  const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
+  const [notifThumb, setNotifThumb] = useState<string>(() => localStorage.getItem('syncwave:notifThumb') || '');
+  const [settingsAccountMsg, setSettingsAccountMsg] = useState<string | null>(null);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [searchResults, setSearchResults] = useState<
+    Array<{ username: string; displayName: string; online: boolean; lastSeen: number }>
+  >([]);
+  const [socialFeedback, setSocialFeedback] = useState<string | null>(null);
+  const [pushMsg, setPushMsg] = useState<string | null>(null);
+  const [showVersionHistory, setShowVersionHistory] = useState(false);
+  const versionHoldTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [pushActive, setPushActive] = useState<boolean>(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted',
+  );
+  const [unreadDmMap, setUnreadDmMap] = useState<Record<string, number>>({});
+  const [incomingInvite, setIncomingInvite] = useState<RoomInvitePayload | null>(null);
+  const [activeDmFriend, setActiveDmFriend] = useState<FriendEntry | null>(null);
+  const [dmMessages, setDmMessages] = useState<DecryptedDm[]>([]);
+  const [dmInput, setDmInput] = useState('');
+  const socialWsRef = React.useRef<WebSocket | null>(null);
+
+  const refreshSocialFriends = useCallback(async () => {
+    if (!socialProfile) return;
     try {
-      return JSON.parse(localStorage.getItem('syncwave:friends') || '[]');
+      const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+      if (res.ok) {
+        const data = (await res.json()) as { friends?: FriendEntry[]; blocked?: string[] };
+        if (data.friends) setSocialFriends(data.friends);
+        if (data.blocked) setBlockedUsers(data.blocked);
+      }
     } catch {
-      return [];
+      // ignore
     }
-  });
-  const [newFriendInput, setNewFriendInput] = useState('');
+  }, [socialProfile]);
+
+  useEffect(() => {
+    if (!socialProfile) return;
+
+    // Ensure Baserow / server has our saved profile & push subscription
+    void (async () => {
+      try {
+        const meRes = await fetch(`/api/users/me?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+        const meData = meRes.ok ? ((await meRes.json()) as { publicKeyJwk?: Record<string, unknown> }) : null;
+        if (meRes.status === 404 || !meData?.publicKeyJwk?.x) {
+          const { publicKeyJwk } = await getOrCreateIdentityKeyPair();
+          await fetch('/api/users/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              username: socialProfile.username,
+              userToken: socialProfile.userToken,
+              displayName: socialProfile.displayName,
+              publicKeyJwk,
+            }),
+          });
+        }
+      } catch {
+        // ignore
+      }
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const pushRes = await subscribeToWebPush(socialProfile.userToken);
+        if (pushRes.ok) setPushActive(true);
+      }
+      if (notifThumb) {
+        void fetch('/api/users/notification-icon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userToken: socialProfile.userToken, icon: notifThumb }),
+        });
+      }
+      void refreshSocialFriends();
+    })();
+
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    socialWsRef.current = ws;
+
+    ws.onopen = () => {
+      ws.send(
+        JSON.stringify({
+          type: 'social:auth',
+          userToken: socialProfile.userToken,
+          username: socialProfile.username,
+        }),
+      );
+    };
+
+    ws.onmessage = async (event) => {
+      try {
+        const msg = JSON.parse(event.data as string) as ServerMessage;
+        if (msg.type === 'friend:presence') {
+          setSocialFriends((prev) =>
+            prev.map((f) =>
+              f.username === msg.username ? { ...f, online: msg.online, lastSeen: msg.lastSeen } : f,
+            ),
+          );
+        } else if (msg.type === 'friend:update') {
+          playReceivePing();
+          void refreshSocialFriends();
+        } else if (msg.type === 'room:invite') {
+          setIncomingInvite(msg);
+          playReceivePing();
+        } else if (msg.type === 'dm:receive') {
+          const peerName = msg.fromUsername === socialProfile.username ? msg.toUsername : msg.fromUsername;
+          const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+          let list = socialFriends;
+          if (res.ok) {
+            const data = (await res.json()) as { friends?: FriendEntry[] };
+            if (data.friends) {
+              list = data.friends;
+              setSocialFriends(data.friends);
+            }
+          }
+          const friendObj = list.find((f) => f.username === peerName);
+          if (friendObj) {
+            const decrypted = await decryptIncomingDirectMessage(socialProfile.username, friendObj, msg);
+            const updated = appendDmHistory(peerName, decrypted);
+            setActiveDmFriend((cur) => {
+              if (cur && cur.username === peerName) {
+                setDmMessages(updated);
+              } else if (msg.fromUsername !== socialProfile.username) {
+                playReceivePing();
+                setUnreadDmMap((prev) => ({ ...prev, [peerName]: (prev[peerName] || 0) + 1 }));
+              }
+              return cur;
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    return () => {
+      ws.close();
+      socialWsRef.current = null;
+    };
+  }, [socialProfile, refreshSocialFriends]);
+
+  const handleClaimUsername = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUsernameError(null);
+    setClaimingUsername(true);
+    try {
+      const res = await claimUniqueUsername(usernameInput, displayName.trim() || usernameInput);
+      if (!res.ok) {
+        setUsernameError(res.error);
+      } else {
+        setSocialProfile(res.profile);
+        setUsernameInput('');
+      }
+    } finally {
+      setClaimingUsername(false);
+    }
+  };
+
+  const handleSearchUsers = async (q: string) => {
+    setUserSearch(q);
+    if (!q.trim()) {
+      setSearchResults([]);
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/users/search?q=${encodeURIComponent(q.trim())}&me=${encodeURIComponent(socialProfile?.username || '')}`,
+      );
+      if (res.ok) {
+        const data = (await res.json()) as {
+          users?: Array<{ username: string; displayName: string; online: boolean; lastSeen: number }>;
+        };
+        setSearchResults(data.users || []);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSendFriendRequest = async (toUsername: string) => {
+    if (!socialProfile) return;
+    setSocialFeedback(null);
+    const res = await fetch('/api/friends/request', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken: socialProfile.userToken, toUsername }),
+    });
+    const data = (await res.json()) as { error?: string; status?: string };
+    if (!res.ok) {
+      setSocialFeedback(data.error || 'Could not send request.');
+    } else {
+      setSocialFeedback(data.status === 'accepted' ? `You and @${toUsername} are now friends!` : `Request sent to @${toUsername}.`);
+      void refreshSocialFriends();
+    }
+  };
+
+  const handleRespondFriend = async (fromUsername: string, accept: boolean) => {
+    if (!socialProfile) return;
+    await fetch('/api/friends/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken: socialProfile.userToken, fromUsername, accept }),
+    });
+    void refreshSocialFriends();
+  };
+
+  const handleUnfriend = async (targetUsername: string) => {
+    if (!socialProfile) return;
+    await fetch('/api/friends/unfriend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken: socialProfile.userToken, targetUsername }),
+    });
+    setSocialFeedback(`Removed @${targetUsername} from friends.`);
+    void refreshSocialFriends();
+  };
+
+  const handleBlockUser = async (targetUsername: string, block = true) => {
+    if (!socialProfile) return;
+    await fetch('/api/friends/block', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken: socialProfile.userToken, targetUsername, block }),
+    });
+    setSocialFeedback(block ? `Blocked @${targetUsername}.` : `Unblocked @${targetUsername}.`);
+    void refreshSocialFriends();
+  };
+
+  const handleDeleteSocialAccount = async () => {
+    if (!socialProfile) return;
+    const res = await fetch('/api/users/me', {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken: socialProfile.userToken }),
+    });
+    if (res.ok) {
+      clearSocialAccountLocal();
+      setSocialProfile(null);
+      setSocialFriends([]);
+      setBlockedUsers([]);
+      setConfirmDeleteAccount(false);
+      setSettingsAccountMsg('Account deleted.');
+    }
+  };
+
+  const handleOpenFriendPrivateChat = useCallback(async (friend: FriendEntry) => {
+    if (!socialProfile) return;
+    if (!friend.publicKeyJwk?.x || !friend.publicKeyJwk?.y) {
+      setSocialFeedback(`@${friend.username} needs to open SyncWave once to sync their encryption key.`);
+      return;
+    }
+    setUnreadDmMap((prev) => {
+      if (!prev[friend.username]) return prev;
+      const next = { ...prev };
+      delete next[friend.username];
+      return next;
+    });
+    try {
+      const { privateKey } = await getOrCreateIdentityKeyPair();
+      const secret = await deriveFriendRoomSecret(privateKey, friend.publicKeyJwk);
+      const authVerifier = await deriveAuthVerifier(secret);
+      const res = await fetch('/api/friends/chat-room', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userToken: socialProfile.userToken,
+          friendUsername: friend.username,
+          authVerifier,
+        }),
+      });
+      const data = (await res.json()) as { roomId?: string; roomName?: string; error?: string };
+      if (!res.ok || !data.roomId) {
+        setSocialFeedback(data.error || 'Could not open private chat.');
+        return;
+      }
+      socialWsRef.current?.send(
+        JSON.stringify({
+          type: 'room:invite',
+          toUsername: friend.username,
+          roomId: data.roomId,
+          roomName: data.roomName || `${friend.displayName} Private Chat`,
+          secret,
+          chatOnly: true,
+        }),
+      );
+      onJoinRoom({
+        roomId: data.roomId,
+        displayName: displayName.trim() || socialProfile.displayName,
+        secret,
+        chatWith: friend.username,
+      });
+    } catch {
+      setSocialFeedback('Could not start private chat.');
+    }
+  }, [socialProfile, displayName, onJoinRoom]);
+
+  useEffect(() => {
+    if (!pendingChatWith || !socialProfile) return;
+    const target = pendingChatWith.toLowerCase().trim();
+    const match = socialFriends.find((f) => f.username === target && f.status === 'accepted');
+    if (match) {
+      setPendingChatWith(null);
+      if (window.location.search.includes('chatWith=')) {
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+      void handleOpenFriendPrivateChat(match);
+    }
+  }, [pendingChatWith, socialProfile, socialFriends, handleOpenFriendPrivateChat]);
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; url?: string } | null;
+      if (data?.type !== 'SYNCWAVE_NAVIGATE' || !data.url) return;
+      try {
+        const parsed = new URL(data.url, window.location.origin);
+        const tab = parsed.searchParams.get('tab');
+        const chatWith = parsed.searchParams.get('chatWith');
+        if (tab === 'friends') {
+          setActiveNav('friends');
+          void refreshSocialFriends();
+        }
+        if (chatWith) {
+          setActiveNav('friends');
+          setPendingChatWith(chatWith);
+          void refreshSocialFriends();
+        }
+      } catch {
+        // ignore
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [refreshSocialFriends]);
+
+  const handleSendDm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!socialProfile || !activeDmFriend || !dmInput.trim()) return;
+    const text = dmInput.trim();
+    setDmInput('');
+    const encrypted = await encryptDirectMessageForFriend(socialProfile.username, activeDmFriend, text);
+    socialWsRef.current?.send(
+      JSON.stringify({
+        type: 'dm:send',
+        toUsername: activeDmFriend.username,
+        ...encrypted,
+      }),
+    );
+    const updated = appendDmHistory(activeDmFriend.username, {
+      id: encrypted.id,
+      fromUsername: socialProfile.username,
+      toUsername: activeDmFriend.username,
+      text,
+      timestamp: encrypted.timestamp,
+    });
+    setDmMessages(updated);
+  };
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [isInstalled, setIsInstalled] = useState(
     () => typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches,
@@ -195,7 +589,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   const recordRecentParty = (id: string, name: string) => {
     const next = [{ id, name, at: Date.now() }, ...recentParties.filter((p) => p.id !== id)].slice(0, 10);
     setRecentParties(next);
-    sessionStorage.setItem('syncwave:history', JSON.stringify(next));
+    localStorage.setItem('syncwave:history', JSON.stringify(next));
   };
 
   const fetchLobbyData = useCallback(async () => {
@@ -367,6 +761,7 @@ export const Lobby: React.FC<LobbyProps> = ({
           sourceType: parsedMedia?.sourceType,
           sourceUrl: parsedMedia?.sourceUrl,
           sourceTitle: parsedMedia?.sourceTitle,
+          previewImage: chatOnlyMode ? undefined : previewImage,
         }),
       });
 
@@ -402,10 +797,12 @@ export const Lobby: React.FC<LobbyProps> = ({
         title: schedTitle.trim(),
         hostName: displayName.trim() || 'Host',
         scheduledAt: schedTime.trim() || 'Tonight • 8:00 PM',
+        previewImage: schedPreviewImage,
       }),
     });
     if (res.ok) {
       setSchedTitle('');
+      setSchedPreviewImage(undefined);
       setShowScheduleModal(false);
       fetchLobbyData();
     }
@@ -450,22 +847,6 @@ export const Lobby: React.FC<LobbyProps> = ({
   const handleDeleteScheduled = async (id: string) => {
     await fetch(`/api/scheduled/${encodeURIComponent(id)}`, { method: 'DELETE' });
     fetchLobbyData();
-  };
-
-  const handleAddFriend = (e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = newFriendInput.trim().slice(0, 32);
-    if (!clean || friendNames.includes(clean)) return;
-    const next = [clean, ...friendNames].slice(0, 20);
-    setFriendNames(next);
-    localStorage.setItem('syncwave:friends', JSON.stringify(next));
-    setNewFriendInput('');
-  };
-
-  const handleRemoveFriend = (name: string) => {
-    const next = friendNames.filter((f) => f !== name);
-    setFriendNames(next);
-    localStorage.setItem('syncwave:friends', JSON.stringify(next));
   };
 
   const filteredRooms = publicRooms.filter((r) => {
@@ -800,9 +1181,17 @@ export const Lobby: React.FC<LobbyProps> = ({
                       className="syncwave-card rounded-2xl p-3.5 flex items-center justify-between gap-3 hover:border-[#00E5FF]/35 transition-colors"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-12 h-14 rounded-xl bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border border-white/10 flex flex-col items-center justify-center shrink-0 text-lg">
-                          🎬
-                        </div>
+                        {room.previewImage ? (
+                          <img
+                            src={room.previewImage}
+                            alt={room.name}
+                            className="w-14 h-14 rounded-xl object-cover border border-white/10 shrink-0 bg-black/40"
+                          />
+                        ) : (
+                          <div className="w-12 h-14 rounded-xl bg-gradient-to-br from-indigo-500/25 to-cyan-500/20 border border-white/10 flex flex-col items-center justify-center shrink-0 text-lg">
+                            🎬
+                          </div>
+                        )}
                         <div className="min-w-0">
                           <h3 className="text-sm font-semibold text-white truncate">
                             {room.name}
@@ -869,13 +1258,22 @@ export const Lobby: React.FC<LobbyProps> = ({
                         key={sp.id}
                         className="syncwave-card rounded-2xl p-3.5 flex items-center justify-between gap-3"
                       >
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-semibold text-white truncate">
-                            {sp.scheduledAt} • {sp.title}
-                          </h3>
-                          <p className="text-xs text-slate-400 mt-0.5">
-                            Hosted by {sp.hostName} • {sp.rsvpCount} going
-                          </p>
+                        <div className="flex items-center gap-3 min-w-0">
+                          {sp.previewImage && (
+                            <img
+                              src={sp.previewImage}
+                              alt={sp.title}
+                              className="w-12 h-12 rounded-xl object-cover border border-white/10 shrink-0 bg-black/40"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <h3 className="text-sm font-semibold text-white truncate">
+                              {sp.scheduledAt} • {sp.title}
+                            </h3>
+                            <p className="text-xs text-slate-400 mt-0.5">
+                              Hosted by {sp.hostName} • {sp.rsvpCount} going
+                            </p>
+                          </div>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
@@ -915,7 +1313,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                   type="button"
                   onClick={() => {
                     setRecentParties([]);
-                    sessionStorage.removeItem('syncwave:history');
+                    localStorage.removeItem('syncwave:history');
                   }}
                   className="text-xs text-rose-400 hover:underline"
                 >
@@ -1031,79 +1429,306 @@ export const Lobby: React.FC<LobbyProps> = ({
 
         {activeNav === 'friends' && (
           <section className="space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-white">Watch Friends</h2>
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(true)}
-                className="px-3.5 py-1.5 rounded-xl syncwave-cyan-btn font-semibold text-xs inline-flex items-center gap-1"
-              >
-                <Plus className="w-3.5 h-3.5" /> Private Party
-              </button>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h2 className="text-lg font-bold text-white">Watch Friends</h2>
+                {socialProfile && (
+                  <p className="text-xs text-[#00E5FF] font-mono">@{socialProfile.username}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {socialProfile && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await subscribeToWebPush(socialProfile.userToken);
+                      if (res.ok) setPushActive(true);
+                      setPushMsg(res.ok ? 'Push notifications enabled!' : res.error || 'Push failed.');
+                    }}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 ${
+                      pushActive
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
+                    }`}
+                  >
+                    <Bell className="w-3.5 h-3.5" /> {pushActive ? 'Push Active' : 'Push Alerts'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(true)}
+                  className="px-3.5 py-1.5 rounded-xl syncwave-cyan-btn font-semibold text-xs inline-flex items-center gap-1"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Private Party
+                </button>
+              </div>
             </div>
 
-            <form onSubmit={handleAddFriend} className="syncwave-card rounded-2xl p-3.5 flex gap-2">
-              <input
-                type="text"
-                value={newFriendInput}
-                onChange={(e) => setNewFriendInput(e.target.value)}
-                placeholder="Save friend's nickname…"
-                maxLength={32}
-                className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!newFriendInput.trim()}
-                className="px-4 py-2 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold shrink-0"
-              >
-                Add
-              </button>
-            </form>
+            {pushMsg && (
+              <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2">
+                {pushMsg}
+              </p>
+            )}
 
-            {friendNames.length === 0 ? (
-              <div className="syncwave-card rounded-2xl p-6 text-center space-y-2">
-                <Users className="w-9 h-9 text-[#00E5FF] mx-auto" />
-                <p className="text-sm font-medium text-white">No saved friends yet</p>
-                <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  Add your regular watch buddies above or create a Private Party to share an invite link.
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {friendNames.map((friend) => (
-                  <div
-                    key={friend}
-                    className="syncwave-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-3"
+            {!socialProfile ? (
+              <form onSubmit={handleClaimUsername} className="syncwave-card rounded-2xl p-4 space-y-3 border border-[#00E5FF]/25">
+                <div>
+                  <h3 className="text-sm font-bold text-white">Claim Your Unique @username</h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Set once (never duplicated) so friends can find you, see online status, send 1-on-1 encrypted messages, and invite you without links.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+                    placeholder="e.g. raneesh_99"
+                    maxLength={20}
+                    required
+                    className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={claimingUsername || usernameInput.length < 3}
+                    className="px-4 py-2 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold shrink-0"
                   >
-                    <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-full bg-gradient-to-br from-violet-500 to-cyan-400 flex items-center justify-center text-xs font-bold text-white">
-                        {friend[0]?.toUpperCase()}
-                      </div>
-                      <span className="text-sm font-medium text-white">{friend}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
+                    {claimingUsername ? 'Claiming…' : 'Claim @'}
+                  </button>
+                </div>
+                {usernameError && <p className="text-xs text-rose-400">{usernameError}</p>}
+              </form>
+            ) : (
+              <div className="space-y-3">
+                {/* Search users by @username */}
+                <div className="syncwave-card rounded-2xl p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-2">
+                    <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => void handleSearchUsers(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setUserSearch('');
+                          setSearchResults([]);
+                          setSocialFeedback(null);
+                        }
+                      }}
+                      placeholder="Find friend by @username…"
+                      className="flex-1 bg-transparent text-xs text-white placeholder:text-slate-500 outline-none"
+                    />
+                    {(userSearch || searchResults.length > 0) && (
                       <button
                         type="button"
                         onClick={() => {
-                          setRoomName(`${friend} & ${displayName.trim() || 'Me'}`);
-                          setVisibility('private');
-                          setShowCreateModal(true);
+                          setUserSearch('');
+                          setSearchResults([]);
+                          setSocialFeedback(null);
                         }}
-                        className="px-3 py-1.5 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] text-xs font-semibold"
+                        className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white"
+                        title="Close search"
                       >
-                        Invite
+                        <X className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFriend(friend)}
-                        className="p-1.5 rounded-lg hover:bg-rose-500/15 text-slate-400 hover:text-rose-400"
-                        title="Remove"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
+                    )}
                   </div>
-                ))}
+                  {socialFeedback && <p className="text-[11px] text-[#00E5FF]">{socialFeedback}</p>}
+                  {(() => {
+                    const filteredResults = searchResults.filter(
+                      (u) => !socialFriends.some((f) => f.username === u.username && f.status === 'accepted'),
+                    );
+                    if (userSearch.trim() && filteredResults.length === 0) {
+                      return (
+                        <p className="text-[11px] text-slate-500 pt-1 border-t border-white/10">
+                          No new users found for &ldquo;{userSearch.trim()}&rdquo;
+                        </p>
+                      );
+                    }
+                    if (filteredResults.length === 0) return null;
+                    return (
+                      <div className="space-y-1.5 pt-1 border-t border-white/10">
+                        {filteredResults.map((u) => {
+                          const existing = socialFriends.find((f) => f.username === u.username);
+                          return (
+                            <div key={u.username} className="flex items-center justify-between gap-2 text-xs py-1">
+                              <div>
+                                <span className="font-semibold text-white">{u.displayName}</span>{' '}
+                                <span className="font-mono text-slate-400">@{u.username}</span>
+                              </div>
+                              {existing?.status === 'pending_out' ? (
+                                <span className="px-2.5 py-1 rounded-lg bg-white/5 text-slate-400 text-[11px]">
+                                  Requested
+                                </span>
+                              ) : existing?.status === 'pending_in' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void handleRespondFriend(u.username, true);
+                                    setUserSearch('');
+                                    setSearchResults([]);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 font-semibold text-[11px]"
+                                >
+                                  Accept
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void handleSendFriendRequest(u.username);
+                                    setUserSearch('');
+                                    setSearchResults([]);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] font-semibold text-[11px] inline-flex items-center gap-1"
+                                >
+                                  <UserPlus className="w-3 h-3" /> Add
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Incoming Requests */}
+                {socialFriends.filter((f) => f.status === 'pending_in').length > 0 && (
+                  <div className="syncwave-card rounded-2xl p-3.5 space-y-2 border border-amber-500/25">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-amber-300">
+                      Friend Requests
+                    </p>
+                    {socialFriends
+                      .filter((f) => f.status === 'pending_in')
+                      .map((req) => (
+                        <div key={req.username} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="text-white">
+                            {req.displayName} <span className="text-slate-400 font-mono">@{req.username}</span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void handleRespondFriend(req.username, true)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-500/35 text-emerald-300 font-semibold"
+                            >
+                              Accept
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleRespondFriend(req.username, false)}
+                              className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 font-semibold"
+                            >
+                              Decline
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                {/* Accepted Friends */}
+                {socialFriends.filter((f) => f.status === 'accepted').length === 0 ? (
+                  <div className="syncwave-card rounded-2xl p-6 text-center space-y-2">
+                    <Users className="w-9 h-9 text-[#00E5FF] mx-auto" />
+                    <p className="text-sm font-medium text-white">No friends added yet</p>
+                    <p className="text-xs text-slate-400 max-w-md mx-auto">
+                      Search by @username above to send a friend request. Once accepted, you can chat offline/online and invite them straight into any room!
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {socialFriends
+                      .filter((f) => f.status === 'accepted')
+                      .map((friend) => (
+                        <div
+                          key={friend.username}
+                          className="syncwave-card rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="relative w-9 h-9 rounded-full bg-gradient-to-br from-violet-500 to-cyan-400 flex items-center justify-center text-xs font-bold text-white shrink-0">
+                              {friend.displayName[0]?.toUpperCase() || friend.username[0]?.toUpperCase()}
+                              <span
+                                className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#0A0F1C] ${
+                                  friend.online ? 'bg-emerald-400' : 'bg-slate-500'
+                                }`}
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-medium text-white truncate">
+                                {friend.displayName}{' '}
+                                <span className="text-xs text-slate-400 font-mono">@{friend.username}</span>
+                              </p>
+                              <p className="text-[11px] text-slate-400">
+                                {formatLastSeen(friend.online, friend.lastSeen)}
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenFriendPrivateChat(friend)}
+                              className="relative px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5 text-[#00E5FF]" /> Chat
+                              {(unreadDmMap[friend.username] || 0) > 0 && (
+                                <span className="ml-0.5 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                                  {unreadDmMap[friend.username]}
+                                </span>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRoomName(`${friend.displayName} & ${displayName.trim() || 'Me'}`);
+                                setVisibility('private');
+                                setShowCreateModal(true);
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] text-xs font-semibold"
+                            >
+                              Party
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleUnfriend(friend.username)}
+                              className="p-1.5 rounded-xl bg-white/5 hover:bg-amber-500/20 text-slate-400 hover:text-amber-300"
+                              title="Unfriend"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleBlockUser(friend.username, true)}
+                              className="p-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
+                              title="Block user"
+                            >
+                              <Ban className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                {blockedUsers.length > 0 && (
+                  <div className="syncwave-card rounded-2xl p-3.5 space-y-2 border border-rose-500/20">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-rose-300">
+                      Blocked Users
+                    </p>
+                    {blockedUsers.map((uname) => (
+                      <div key={uname} className="flex items-center justify-between text-xs">
+                        <span className="font-mono text-slate-300">@{uname}</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleBlockUser(uname, false)}
+                          className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-200 text-[11px] font-semibold"
+                        >
+                          Unblock
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -1127,6 +1752,154 @@ export const Lobby: React.FC<LobbyProps> = ({
                     maxLength={32}
                     className="flex-1 bg-transparent text-sm text-white outline-none"
                   />
+                </div>
+              </div>
+
+              {/* Account & @username management */}
+              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="font-semibold text-white">Account &amp; @username</p>
+                    <p className="text-slate-400 mt-0.5">
+                      {socialProfile ? `Current: @${socialProfile.username}` : 'Register a unique @username'}
+                    </p>
+                  </div>
+                </div>
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSettingsAccountMsg(null);
+                    setUsernameError(null);
+                    const targetHandle = usernameInput.trim() || socialProfile?.username || '';
+                    if (!targetHandle) return;
+                    setClaimingUsername(true);
+                    try {
+                      const res = await claimUniqueUsername(targetHandle, displayName.trim() || targetHandle);
+                      if (!res.ok) {
+                        setUsernameError(res.error);
+                      } else {
+                        setSocialProfile(res.profile);
+                        setUsernameInput('');
+                        setSettingsAccountMsg(`Saved @${res.profile.username}`);
+                      }
+                    } finally {
+                      setClaimingUsername(false);
+                    }
+                  }}
+                  className="flex gap-2"
+                >
+                  <input
+                    type="text"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
+                    placeholder={socialProfile ? 'New @username…' : 'Choose @username…'}
+                    maxLength={20}
+                    className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={claimingUsername || usernameInput.length < 3}
+                    className="px-3.5 py-2 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold shrink-0"
+                  >
+                    {socialProfile ? 'Change' : 'Register'}
+                  </button>
+                </form>
+                {usernameError && <p className="text-rose-400">{usernameError}</p>}
+                {settingsAccountMsg && <p className="text-emerald-300">{settingsAccountMsg}</p>}
+                {socialProfile && (
+                  <div className="pt-1">
+                    {!confirmDeleteAccount ? (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteAccount(true)}
+                        className="text-rose-400 hover:text-rose-300 text-[11px] font-semibold"
+                      >
+                        Delete @username Account
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <span className="text-rose-300 text-[11px]">Delete permanently?</span>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteSocialAccount()}
+                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold text-[11px]"
+                        >
+                          Yes, Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteAccount(false)}
+                          className="px-2.5 py-1 rounded-lg bg-white/5 text-slate-300 text-[11px]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Notification Thumbnail */}
+              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={notifThumb || '/icon.svg'}
+                    alt="Notification Thumbnail"
+                    className="w-10 h-10 rounded-xl object-cover border border-white/15 bg-black/30 shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-semibold text-white">Notification Thumbnail</p>
+                    <p className="text-slate-400 mt-0.5 truncate">Custom icon shown on push alerts</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <label className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white cursor-pointer">
+                    Upload
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        try {
+                          const dataUrl = await compressImageToDataUrl(file, 64, 0.72);
+                          setNotifThumb(dataUrl);
+                          localStorage.setItem('syncwave:notifThumb', dataUrl);
+                          if (socialProfile) {
+                            await fetch('/api/users/notification-icon', {
+                              method: 'POST',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ userToken: socialProfile.userToken, icon: dataUrl }),
+                            });
+                          }
+                        } catch {
+                          // ignore
+                        }
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {notifThumb && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotifThumb('');
+                        localStorage.removeItem('syncwave:notifThumb');
+                        if (socialProfile) {
+                          void fetch('/api/users/notification-icon', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ userToken: socialProfile.userToken, icon: '/icon.svg' }),
+                          });
+                        }
+                      }}
+                      className="p-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
+                      title="Reset to default"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-200 flex items-start gap-2.5">
@@ -1178,7 +1951,29 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </button>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
+              <div
+                onTouchStart={() => {
+                  versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
+                }}
+                onTouchEnd={() => {
+                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                }}
+                onTouchMove={() => {
+                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                }}
+                onMouseDown={() => {
+                  versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
+                }}
+                onMouseUp={() => {
+                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                }}
+                onMouseLeave={() => {
+                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                title="Long-press to view update history"
+                className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3 select-none cursor-pointer"
+              >
                 <div className="flex items-center gap-2">
                   <Activity className="w-4 h-4 text-[#00E5FF]" />
                   <div>
@@ -1208,16 +2003,28 @@ export const Lobby: React.FC<LobbyProps> = ({
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeNav === tab.id;
+            const friendsAlertCount =
+              tab.id === 'friends'
+                ? Object.values(unreadDmMap).reduce((a, b) => a + b, 0) +
+                  socialFriends.filter((f) => f.status === 'pending_in').length
+                : 0;
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveNav(tab.id)}
-                className={`flex flex-col items-center gap-1 py-1 text-[11px] font-medium transition-colors ${
+                className={`relative flex flex-col items-center gap-1 py-1 text-[11px] font-medium transition-colors ${
                   active ? 'text-[#00E5FF]' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <div className="relative">
+                  <Icon className="w-5 h-5" />
+                  {friendsAlertCount > 0 && (
+                    <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                      {friendsAlertCount}
+                    </span>
+                  )}
+                </div>
                 <span>{tab.label}</span>
               </button>
             );
@@ -1276,10 +2083,61 @@ export const Lobby: React.FC<LobbyProps> = ({
                     <input
                       type="text"
                       value={initialMediaUrl}
-                      onChange={(e) => setInitialMediaUrl(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setInitialMediaUrl(val);
+                        const ytMatch = val.match(
+                          /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/,
+                        );
+                        if (ytMatch?.[1]) {
+                          setPreviewImage(`https://img.youtube.com/vi/${ytMatch[1]}/hqdefault.jpg`);
+                        } else if (/^https?:\/\//i.test(val.trim())) {
+                          fetch(`/api/link-preview?url=${encodeURIComponent(val.trim())}`)
+                            .then((r) => (r.ok ? r.json() : null))
+                            .then((d: { image?: string } | null) => {
+                              if (d?.image) setPreviewImage(d.image);
+                            })
+                            .catch(() => {});
+                        }
+                      }}
                       placeholder="Paste URL now or load inside party…"
                       className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
                     />
+                    <div className="mt-2 flex items-center gap-2.5">
+                      {previewImage && (
+                        <div className="relative w-16 h-10 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-black">
+                          <img src={previewImage} alt="Preview" className="w-full h-full object-cover" />
+                          <button
+                            type="button"
+                            onClick={() => setPreviewImage(undefined)}
+                            className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/70 text-white hover:text-rose-400"
+                            title="Remove cover"
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-slate-300 cursor-pointer">
+                        <ImagePlus className="w-3.5 h-3.5 text-[#00E5FF]" />
+                        {previewImage ? 'Change Cover Image' : 'Upload Cover Image'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            try {
+                              const dataUrl = await compressImageToDataUrl(file, 480, 0.72);
+                              setPreviewImage(dataUrl);
+                            } catch {
+                              // ignore invalid image
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2">
@@ -1440,6 +2298,40 @@ export const Lobby: React.FC<LobbyProps> = ({
               required
               className="w-full bg-[#0A0F1C] border border-white/10 rounded-xl px-3.5 py-2.5 text-sm text-white outline-none"
             />
+            <div className="flex items-center gap-2.5">
+              {schedPreviewImage && (
+                <div className="relative w-14 h-10 rounded-lg overflow-hidden border border-white/10 shrink-0 bg-black">
+                  <img src={schedPreviewImage} alt="Cover" className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => setSchedPreviewImage(undefined)}
+                    className="absolute top-0.5 right-0.5 p-0.5 rounded bg-black/70 text-white hover:text-rose-400"
+                  >
+                    <Trash2 className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              )}
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-slate-300 cursor-pointer">
+                <ImagePlus className="w-3.5 h-3.5 text-[#00E5FF]" />
+                {schedPreviewImage ? 'Change Cover' : 'Add Cover Image'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    try {
+                      const dataUrl = await compressImageToDataUrl(file, 480, 0.72);
+                      setSchedPreviewImage(dataUrl);
+                    } catch {
+                      // ignore
+                    }
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            </div>
             <button
               type="submit"
               className="w-full py-2.5 rounded-xl syncwave-cyan-btn font-semibold text-sm"
@@ -1448,6 +2340,133 @@ export const Lobby: React.FC<LobbyProps> = ({
             </button>
           </form>
         </div>
+      )}
+
+      {/* 1-on-1 Direct E2EE Chat Modal */}
+      {activeDmFriend && socialProfile && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md syncwave-card rounded-2xl flex flex-col max-h-[82vh] shadow-2xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span
+                  className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                    activeDmFriend.online ? 'bg-emerald-400' : 'bg-slate-500'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-white truncate">{activeDmFriend.displayName}</p>
+                  <p className="text-[11px] text-slate-400">
+                    @{activeDmFriend.username} • {formatLastSeen(activeDmFriend.online, activeDmFriend.lastSeen)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveDmFriend(null)}
+                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
+              {dmMessages.length === 0 ? (
+                <p className="text-center text-xs text-slate-500 py-8">
+                  End-to-end encrypted direct chat. Messages deliver immediately or queue if offline.
+                </p>
+              ) : (
+                dmMessages.map((m) => {
+                  const mine = m.fromUsername === socialProfile.username;
+                  return (
+                    <div key={m.id} className={`flex ${mine ? 'justify-end' : 'justify-start'}`}>
+                      <div
+                        className={`max-w-[80%] rounded-2xl px-3.5 py-2 text-xs ${
+                          mine
+                            ? 'bg-[#00E5FF]/20 border border-[#00E5FF]/35 text-white'
+                            : 'bg-white/10 border border-white/10 text-slate-200'
+                        }`}
+                      >
+                        <p className="break-words">{m.text}</p>
+                        <p className="text-[9px] text-slate-400 mt-0.5 text-right">
+                          {new Date(m.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <form onSubmit={handleSendDm} className="p-3 border-t border-white/10 flex gap-2">
+              <input
+                type="text"
+                value={dmInput}
+                onChange={(e) => setDmInput(e.target.value)}
+                placeholder={`Message @${activeDmFriend.username}…`}
+                className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs text-white outline-none"
+              />
+              <button
+                type="submit"
+                disabled={!dmInput.trim()}
+                className="px-3.5 py-2 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Incoming Friend Room Invite Toast */}
+      {incomingInvite && (
+        <div className="fixed top-4 right-4 z-50 w-80 syncwave-card rounded-2xl p-4 border border-[#00E5FF]/40 shadow-2xl space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-[#00E5FF]">Direct Room Invite</p>
+              <p className="text-xs text-white mt-0.5">
+                <strong>{incomingInvite.fromDisplayName}</strong> invited you to{' '}
+                <strong>{incomingInvite.roomName}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIncomingInvite(null)}
+              className="p-1 text-slate-400 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const inv = incomingInvite;
+                setIncomingInvite(null);
+                onJoinRoom({
+                  roomId: inv.roomId,
+                  displayName: displayName.trim() || socialProfile?.displayName || 'Guest',
+                  secret: inv.secret,
+                  chatWith: inv.fromUsername,
+                });
+              }}
+              className="flex-1 py-2 rounded-xl syncwave-cyan-btn text-xs font-semibold"
+            >
+              Join Now
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomingInvite(null)}
+              className="px-3 py-2 rounded-xl bg-white/5 text-xs text-slate-300"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+      {showVersionHistory && (
+        <VersionHistoryModal
+          buildId={typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
+          buildTime={typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : 'dev'}
+          onClose={() => setShowVersionHistory(false)}
+        />
       )}
     </div>
   );

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'syncwave-shell-v1';
+const CACHE_NAME = 'syncwave-shell-v3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -37,5 +37,52 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(() => caches.match(event.request)),
+  );
+});
+
+self.addEventListener('push', (event) => {
+  let data = { title: 'SyncWave', body: 'New notification', url: '/', tag: 'syncwave' };
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      data = { ...data, ...parsed };
+    }
+  } catch {
+    if (event.data) data.body = event.data.text();
+  }
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      const isForeground = clients.some(
+        (c) => c.visibilityState === 'visible' && c.focused,
+      );
+      if (isForeground) return;
+      return self.registration.showNotification(data.title, {
+        body: data.body,
+        icon: '/icon.svg',
+        badge: '/icon.svg',
+        tag: data.tag || 'syncwave',
+        renotify: true,
+        data: { url: data.url || '/' },
+      });
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification?.data?.url || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          client.focus();
+          client.postMessage({ type: 'SYNCWAVE_NAVIGATE', url: targetUrl });
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    }),
   );
 });
