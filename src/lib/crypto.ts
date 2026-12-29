@@ -308,3 +308,24 @@ export async function deriveFriendRoomSecret(
   );
   return toBase64(new Uint8Array(bits)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
+
+const BASE32_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generateRecoveryKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  let raw = '';
+  for (let i = 0; i < 32; i++) {
+    raw += BASE32_ALPHABET[bytes[i] % BASE32_ALPHABET.length];
+  }
+  const groups = raw.match(/.{1,4}/g) || [raw];
+  return `SWK-${groups.join('-')}`;
+}
+
+export async function deriveUserTokenFromRecoveryKey(recoveryKey: string): Promise<string> {
+  const normalized = recoveryKey.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`syncwave-recovery-v1:${normalized}`),
+  );
+  return toHex(new Uint8Array(digest));
+}

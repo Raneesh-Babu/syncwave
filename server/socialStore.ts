@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import * as webpush from 'web-push';
 import { nanoid } from 'nanoid';
 import type { DirectMessagePayload, FriendEntry, PublicKeyJwk } from '../shared/protocol.ts';
@@ -108,6 +109,7 @@ class SocialStore {
   private pushSubs = new Map<string, StoredPushSub[]>(); // key: username
   private onlineCounts = new Map<string, number>();
   private blockedUsers = new Map<string, Set<string>>(); // key: blocker -> Set<blocked>
+  private blockedBaserowIds = new Map<string, number>(); // key: "blocker:blocked" -> row id
 
   async init(): Promise<void> {
     if (!BASEROW_ENABLED) {
@@ -146,8 +148,18 @@ class SocialStore {
       for (const row of friendRows) {
         const userA = typeof row.user_a === 'string' ? row.user_a.toLowerCase().trim() : '';
         const userB = typeof row.user_b === 'string' ? row.user_b.toLowerCase().trim() : '';
-        const status = row.status === 'accepted' ? 'accepted' : 'pending';
         if (!userA || !userB) continue;
+        if (row.status === 'blocked') {
+          let set = this.blockedUsers.get(userA);
+          if (!set) {
+            set = new Set();
+            this.blockedUsers.set(userA, set);
+          }
+          set.add(userB);
+          if (typeof row.id === 'number') this.blockedBaserowIds.set(`${userA}:${userB}`, row.id);
+          continue;
+        }
+        const status = row.status === 'accepted' ? 'accepted' : 'pending';
         this.friendships.push({
           baserowId: typeof row.id === 'number' ? row.id : undefined,
           id: String(row.id || nanoid(8)),
@@ -515,16 +527,38 @@ class SocialStore {
   async blockUser(me: StoredUser, targetRaw: string, block = true): Promise<void> {
     const target = targetRaw.toLowerCase().trim().replace(/^@/, '');
     if (!target || target === me.username) return;
+    const key = `${me.username}:${target}`;
     if (block) {
       let set = this.blockedUsers.get(me.username);
       if (!set) {
         set = new Set();
         this.blockedUsers.set(me.username, set);
       }
+      const alreadyBlocked = set.has(target);
       set.add(target);
       await this.unfriendUser(me, target);
+      if (!alreadyBlocked && BASEROW_ENABLED && TABLE_FRIENDS) {
+        const res = await baserowFetch(`/api/database/rows/table/${TABLE_FRIENDS}/?user_field_names=true`, {
+          method: 'POST',
+          body: JSON.stringify({
+            user_a: me.username,
+            user_b: target,
+            status: 'blocked',
+            created_at: Date.now(),
+          }),
+        });
+        if (res?.ok) {
+          const created = (await res.json()) as { id?: number };
+          if (typeof created.id === 'number') this.blockedBaserowIds.set(key, created.id);
+        }
+      }
     } else {
       this.blockedUsers.get(me.username)?.delete(target);
+      const rowId = this.blockedBaserowIds.get(key);
+      this.blockedBaserowIds.delete(key);
+      if (BASEROW_ENABLED && TABLE_FRIENDS && rowId) {
+        void baserowFetch(`/api/database/rows/table/${TABLE_FRIENDS}/${rowId}/`, { method: 'DELETE' });
+      }
     }
   }
 
@@ -532,6 +566,58 @@ class SocialStore {
     const user = this.usersByToken.get(userToken);
     if (!user) return false;
     user.notificationIcon = icon;
+    return true;
+  }
+
+  async recoverAccount(params: {
+    username: string;
+    userToken: string;
+    publicKeyJwk: PublicKeyJwk;
+  }): Promise<{ ok: true; user: StoredUser } | { ok: false; status: number; error: string }> {
+    const cleanUsername = params.username.toLowerCase().trim().replace(/^@/, '');
+    const user = this.usersByUsername.get(cleanUsername);
+    if (!user || !params.userToken) {
+      return { ok: false, status: 403, error: 'Invalid username or recovery key.' };
+    }
+    const a = Buffer.from(user.userToken, 'utf8');
+    const b = Buffer.from(params.userToken, 'utf8');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return { ok: false, status: 403, error: 'Invalid username or recovery key.' };
+    }
+    if (params.publicKeyJwk && Object.keys(params.publicKeyJwk).length > 0) {
+      user.publicKeyJwk = params.publicKeyJwk;
+    }
+    user.lastSeen = Date.now();
+    if (BASEROW_ENABLED && user.baserowId) {
+      void baserowFetch(
+        `/api/database/rows/table/${TABLE_USERS}/${user.baserowId}/?user_field_names=true`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            public_key: JSON.stringify(user.publicKeyJwk),
+            last_seen: user.lastSeen,
+          }),
+        },
+      );
+    }
+    return { ok: true, user };
+  }
+
+  async rotateUserToken(oldUserToken: string, newUserToken: string): Promise<boolean> {
+    const user = this.usersByToken.get(oldUserToken);
+    if (!user || !newUserToken || newUserToken.length < 16) return false;
+    this.usersByToken.delete(oldUserToken);
+    user.userToken = newUserToken;
+    this.usersByToken.set(newUserToken, user);
+    if (BASEROW_ENABLED && user.baserowId) {
+      await baserowFetch(
+        `/api/database/rows/table/${TABLE_USERS}/${user.baserowId}/?user_field_names=true`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ user_token: newUserToken }),
+        },
+      );
+    }
     return true;
   }
 
@@ -684,7 +770,10 @@ class SocialStore {
     const fullPayload = targetUser?.notificationIcon
       ? { ...payload, icon: targetUser.notificationIcon, badge: targetUser.notificationIcon }
       : payload;
-    const json = JSON.stringify(fullPayload);
+    let json = JSON.stringify(fullPayload);
+    if (json.length > 3600) {
+      json = JSON.stringify(payload);
+    }
     const deadEndpoints = new Set<string>();
     await Promise.all(
       list.map(async (sub) => {

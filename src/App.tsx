@@ -21,6 +21,7 @@ export function App() {
   const sessionRef = useRef<JoinSessionPayload | null>(null);
   sessionRef.current = session;
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
+  const [swUpdateReady, setSwUpdateReady] = useState(false);
 
   useEffect(() => {
     const handlePop = () => {
@@ -76,7 +77,16 @@ export function App() {
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
-    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+    let hadController = Boolean(navigator.serviceWorker.controller);
+    const onControllerChange = () => {
+      if (hadController) setSwUpdateReady(true);
+      hadController = true;
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onSwMessage);
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+    };
   }, []);
 
   const handleJoinRoom = (payload: JoinSessionPayload) => {
@@ -108,13 +118,27 @@ export function App() {
   }
 
   return (
-    <Lobby
-      initialRoomId={initialInvite.roomId}
-      initialSecret={initialInvite.secret}
-      notice={homeNotice}
-      onDismissNotice={() => setHomeNotice(null)}
-      onJoinRoom={handleJoinRoom}
-    />
+    <>
+      <Lobby
+        initialRoomId={initialInvite.roomId}
+        initialSecret={initialInvite.secret}
+        notice={homeNotice}
+        onDismissNotice={() => setHomeNotice(null)}
+        onJoinRoom={handleJoinRoom}
+      />
+      {swUpdateReady && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-[#0F172A] border border-[#00E5FF]/40 shadow-2xl text-xs text-white">
+          <span>New SyncWave update ready</span>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="px-2.5 py-1 rounded-lg bg-[#00E5FF] text-[#050811] font-bold"
+          >
+            Reload
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

@@ -2,7 +2,9 @@ import type { DirectMessagePayload, FriendEntry } from '../../shared/protocol.ts
 import {
   decryptDmMessage,
   deriveDmSharedKey,
+  deriveUserTokenFromRecoveryKey,
   encryptDmMessage,
+  generateRecoveryKey,
   getOrCreateIdentityKeyPair,
 } from './crypto.ts';
 
@@ -23,6 +25,38 @@ export interface DecryptedDm {
 
 const TOKEN_KEY = 'syncwave:userToken';
 const PROFILE_KEY = 'syncwave:socialProfile';
+const RECOVERY_KEY_STORAGE = 'syncwave:recoveryKey';
+
+export function getSavedRecoveryKey(): string | null {
+  try {
+    return localStorage.getItem(RECOVERY_KEY_STORAGE);
+  } catch {
+    return null;
+  }
+}
+
+export function saveRecoveryKey(key: string): void {
+  try {
+    localStorage.setItem(RECOVERY_KEY_STORAGE, key);
+  } catch {
+    // ignore
+  }
+}
+
+export async function ensureRecoveryKeyAndToken(): Promise<{ recoveryKey: string; userToken: string }> {
+  let recoveryKey = getSavedRecoveryKey();
+  if (!recoveryKey) {
+    recoveryKey = generateRecoveryKey();
+    saveRecoveryKey(recoveryKey);
+  }
+  const userToken = await deriveUserTokenFromRecoveryKey(recoveryKey);
+  try {
+    localStorage.setItem(TOKEN_KEY, userToken);
+  } catch {
+    // ignore
+  }
+  return { recoveryKey, userToken };
+}
 
 export function getOrCreateUserToken(): string {
   try {
@@ -65,6 +99,8 @@ export function saveSocialProfile(profile: SocialProfile): void {
 export function clearSocialAccountLocal(): void {
   try {
     localStorage.removeItem(PROFILE_KEY);
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(RECOVERY_KEY_STORAGE);
     localStorage.removeItem('syncwave:ecdhKeyPair');
   } catch {
     // ignore
@@ -74,8 +110,17 @@ export function clearSocialAccountLocal(): void {
 export async function claimUniqueUsername(
   username: string,
   displayName: string,
-): Promise<{ ok: true; profile: SocialProfile } | { ok: false; error: string }> {
-  const userToken = getOrCreateUserToken();
+): Promise<{ ok: true; profile: SocialProfile; recoveryKey: string } | { ok: false; error: string }> {
+  const existingProfile = getSavedSocialProfile();
+  let userToken: string;
+  let recoveryKey = getSavedRecoveryKey() || '';
+  if (existingProfile) {
+    userToken = existingProfile.userToken;
+  } else {
+    const generated = await ensureRecoveryKeyAndToken();
+    userToken = generated.userToken;
+    recoveryKey = generated.recoveryKey;
+  }
   const { publicKeyJwk } = await getOrCreateIdentityKeyPair();
   const res = await fetch('/api/users/register', {
     method: 'POST',
@@ -103,7 +148,79 @@ export async function claimUniqueUsername(
     publicKeyJwk: data.publicKeyJwk || publicKeyJwk,
   };
   saveSocialProfile(profile);
-  return { ok: true, profile };
+  return { ok: true, profile, recoveryKey };
+}
+
+export async function recoverAccountWithKey(
+  username: string,
+  recoveryKey: string,
+): Promise<{ ok: true; profile: SocialProfile; recoveryKey: string } | { ok: false; error: string }> {
+  const cleanKey = recoveryKey.trim().toUpperCase();
+  if (!cleanKey || cleanKey.replace(/[^A-Z0-9]/g, '').length < 16) {
+    return { ok: false, error: 'Enter a valid Recovery Key (SWK-...).' };
+  }
+  const userToken = await deriveUserTokenFromRecoveryKey(cleanKey);
+  const { publicKeyJwk } = await getOrCreateIdentityKeyPair();
+  const res = await fetch('/api/users/recover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      username: username.toLowerCase().trim().replace(/^@/, ''),
+      userToken,
+      publicKeyJwk,
+    }),
+  });
+  const data = (await res.json()) as {
+    username?: string;
+    displayName?: string;
+    publicKeyJwk?: JsonWebKey;
+    error?: string;
+  };
+  if (!res.ok || !data.username) {
+    return { ok: false, error: data.error || 'Invalid username or recovery key.' };
+  }
+  saveRecoveryKey(cleanKey);
+  try {
+    localStorage.setItem(TOKEN_KEY, userToken);
+  } catch {
+    // ignore
+  }
+  const profile: SocialProfile = {
+    username: data.username,
+    displayName: data.displayName || data.username,
+    userToken,
+    publicKeyJwk: data.publicKeyJwk || publicKeyJwk,
+  };
+  saveSocialProfile(profile);
+  return { ok: true, profile, recoveryKey: cleanKey };
+}
+
+export async function generateAndBindRecoveryKey(
+  profile: SocialProfile,
+): Promise<{ ok: true; profile: SocialProfile; recoveryKey: string } | { ok: false; error: string }> {
+  const recoveryKey = generateRecoveryKey();
+  const newUserToken = await deriveUserTokenFromRecoveryKey(recoveryKey);
+  const res = await fetch('/api/users/rotate-token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      oldUserToken: profile.userToken,
+      newUserToken,
+    }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: data.error || 'Could not bind recovery key.' };
+  }
+  saveRecoveryKey(recoveryKey);
+  try {
+    localStorage.setItem(TOKEN_KEY, newUserToken);
+  } catch {
+    // ignore
+  }
+  const updated: SocialProfile = { ...profile, userToken: newUserToken };
+  saveSocialProfile(updated);
+  return { ok: true, profile: updated, recoveryKey };
 }
 
 export function loadDmHistory(peerUsername: string): DecryptedDm[] {

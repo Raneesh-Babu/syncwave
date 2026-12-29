@@ -38,6 +38,7 @@ export interface WaitingPeer {
   id: string;
   ws: WebSocket;
   displayName: string;
+  username?: string;
   clientToken: string;
   reason: 'full' | 'removed';
 }

@@ -442,16 +442,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             }, i * 120);
           }
 
-          ws.send(
-            JSON.stringify({
-              type: 'room:join',
-              roomId,
-              displayName,
-              authVerifier,
-              clientToken: clientTokenRef.current,
-            } satisfies ClientMessage),
-          );
-
           const social = getSavedSocialProfile();
           if (social) {
             ws.send(
@@ -462,6 +452,16 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               } satisfies ClientMessage),
             );
           }
+
+          ws.send(
+            JSON.stringify({
+              type: 'room:join',
+              roomId,
+              displayName,
+              authVerifier,
+              clientToken: clientTokenRef.current,
+            } satisfies ClientMessage),
+          );
 
           if (pingInterval) clearInterval(pingInterval);
           pingInterval = setInterval(() => {
@@ -674,15 +674,27 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             }
 
             case 'system:notice': {
-              setMessages((prev) => [
-                ...prev.slice(-199),
-                {
-                  id: `sys-${msg.timestamp}-${Math.random()}`,
-                  kind: 'system',
-                  text: msg.text,
-                  timestamp: msg.timestamp,
-                },
-              ]);
+              setMessages((prev) => {
+                if (
+                  prev.some(
+                    (m) =>
+                      m.kind === 'system' &&
+                      m.text === msg.text &&
+                      Math.abs(m.timestamp - msg.timestamp) < 2000,
+                  )
+                ) {
+                  return prev;
+                }
+                return [
+                  ...prev.slice(-199),
+                  {
+                    id: `sys-${msg.timestamp}-${Math.random()}`,
+                    kind: 'system',
+                    text: msg.text,
+                    timestamp: msg.timestamp,
+                  },
+                ];
+              });
               break;
             }
 

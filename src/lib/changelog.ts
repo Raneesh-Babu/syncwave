@@ -7,6 +7,79 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.19',
+    date: '29/12/2026',
+    title: 'Unified Friend Chat Replay Across Join, Auth & Admit',
+    items: [
+      'Extracted replayFriendRoomFeed so recent & missed messages replay reliably whether social:auth runs before or after room:join (and on room:admit).',
+    ],
+  },
+  {
+    version: 'v3.18',
+    date: '29/12/2026',
+    title: 'Participant Username Sync, Spoiler Link Guard & PWA Update Banner',
+    items: [
+      'Sent social:auth before room:join and re-broadcasted participants so peer.username is always accurate on join.',
+      'Hidden link preview cards until ||spoiler|| messages are revealed (fixing nested interactive HTML).',
+      'Added a 1-tap New SyncWave Update Ready banner when a new Service Worker activates.',
+    ],
+  },
+  {
+    version: 'v3.17',
+    date: '29/12/2026',
+    title: 'Auto-Expire Replay Buffer & PWA Unread Badge',
+    items: [
+      'Filtered replayed Private Chat messages by burnAfterMs so expired messages are never sent on rejoin.',
+      'Synced PWA home-screen app icon badge count (setAppBadge / clearAppBadge) with unread invites and friend requests.',
+    ],
+  },
+  {
+    version: 'v3.16',
+    date: '29/12/2026',
+    title: 'Recovery Key Sync, Waiting-Room Username & App Badge Clear',
+    items: [
+      'Broadcasted friend:update on account recovery so online friends receive your new publicKeyJwk immediately.',
+      'Preserved social username across waiting-room admissions (room:admit).',
+      'Added a 1-tap Recovery Key backup banner after claiming @username and cleared PWA app badges on return.',
+    ],
+  },
+  {
+    version: 'v3.15',
+    date: '29/12/2026',
+    title: 'Bug Fixes: View-Once Replay, Block Persistence & Push Size Guard',
+    items: [
+      'Wiped view-once media from replay buffers as soon as it is opened so it cannot replay on rejoin.',
+      'Persisted blocked users in Baserow Friends table and guarded Web Push payload size against 413 errors.',
+      'Set peer.username on room:join, deduplicated replayed system notices, and added a Recover Account shortcut on the Friends tab.',
+    ],
+  },
+  {
+    version: 'v3.14',
+    date: '29/12/2026',
+    title: 'Crypto Recovery Key for @username Reinstall Recovery',
+    items: [
+      'Added 256-bit SWK- recovery key generation hashed via SHA-256 so the raw key is never stored on the server or Baserow.',
+      'Added masked Recovery Key viewer with View/Hide and Copy buttons in SyncWave Settings.',
+      'Added Account Recovery form (@username + Recovery Key) to restore your username and friends after uninstall/reinstall.',
+    ],
+  },
+  {
+    version: 'v3.13',
+    date: '29/12/2026',
+    title: 'Fix Delete @username Account Button',
+    items: [
+      'Accepted userToken via query parameter on DELETE /api/users/me and cleared local profile cleanly even if the server record was already removed.',
+    ],
+  },
+  {
+    version: 'v3.12',
+    date: '29/12/2026',
+    title: 'Wipe Replay Buffer on @delete & Single-Message Delete',
+    items: [
+      'Cleared recentFeed, recentEnvelopes, and pendingEnvelopes when any member uses @delete (or deletes a single message) so wiped history is never replayed on link/notification join.',
+    ],
+  },
+  {
     version: 'v3.11',
     date: '29/12/2026',
     title: 'Preserve Sender Colors & System Notices on Replay',

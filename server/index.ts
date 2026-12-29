@@ -502,11 +502,58 @@ app.post('/api/users/register', strictRoomLimiter, async (req, res) => {
     res.status(result.status).json({ error: result.error });
     return;
   }
+  // Notify accepted online friends so they receive the recovered device's new publicKeyJwk immediately
+  for (const f of socialStore.getFriendsForUser(result.user.username)) {
+    if (f.status === 'accepted') {
+      sendToSocialUser(f.username, { type: 'friend:update' });
+    }
+  }
   res.json({
     username: result.user.username,
     displayName: result.user.displayName,
     publicKeyJwk: result.user.publicKeyJwk,
   });
+});
+
+app.post('/api/users/recover', strictRoomLimiter, async (req, res) => {
+  const { username, userToken, publicKeyJwk } = req.body as {
+    username?: string;
+    userToken?: string;
+    publicKeyJwk?: PublicKeyJwk;
+  };
+  const result = await socialStore.recoverAccount({
+    username: username || '',
+    userToken: userToken || '',
+    publicKeyJwk: publicKeyJwk || {},
+  });
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  // Notify accepted online friends so they receive the recovered device's new publicKeyJwk immediately
+  for (const f of socialStore.getFriendsForUser(result.user.username)) {
+    if (f.status === 'accepted') {
+      sendToSocialUser(f.username, { type: 'friend:update' });
+    }
+  }
+  res.json({
+    username: result.user.username,
+    displayName: result.user.displayName,
+    publicKeyJwk: result.user.publicKeyJwk,
+  });
+});
+
+app.post('/api/users/rotate-token', strictRoomLimiter, async (req, res) => {
+  const { oldUserToken, newUserToken } = req.body as {
+    oldUserToken?: string;
+    newUserToken?: string;
+  };
+  const ok = await socialStore.rotateUserToken(oldUserToken || '', newUserToken || '');
+  if (!ok) {
+    res.status(400).json({ error: 'Could not rotate recovery key.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 app.get('/api/users/search', (req, res) => {
@@ -529,8 +576,10 @@ app.get('/api/friends', (req, res) => {
 });
 
 app.delete('/api/users/me', async (req, res) => {
-  const { userToken } = (req.body || {}) as { userToken?: string };
-  const deleted = await socialStore.deleteAccount(userToken || '');
+  const userToken =
+    (typeof req.query.userToken === 'string' ? req.query.userToken : '') ||
+    ((req.body as { userToken?: string } | undefined)?.userToken ?? '');
+  const deleted = await socialStore.deleteAccount(userToken);
   if (!deleted) {
     res.status(404).json({ error: 'Account not found.' });
     return;
@@ -541,8 +590,8 @@ app.delete('/api/users/me', async (req, res) => {
 
 app.post('/api/users/notification-icon', (req, res) => {
   const { userToken, icon } = req.body as { userToken?: string; icon?: string };
-  if (!userToken || typeof icon !== 'string' || icon.length > 4096) {
-    res.status(400).json({ error: 'Invalid notification thumbnail.' });
+  if (!userToken || typeof icon !== 'string' || icon.length > 2800) {
+    res.status(400).json({ error: 'Notification thumbnail must be under 2.8 KB.' });
     return;
   }
   const ok = socialStore.setNotificationIcon(userToken, icon);
@@ -792,6 +841,34 @@ function broadcastPresenceToFriends(username: string, online: boolean): void {
   }
 }
 
+function replayFriendRoomFeed(ws: WebSocket, room: Room, username: string): void {
+  if (!room.participantUsernames?.includes(username)) return;
+  const now = Date.now();
+  const burnMs = room.settings.burnAfterMs;
+  const notExpired = (ts: number) => !burnMs || now - ts < burnMs;
+  if (room.recentFeed) {
+    room.recentFeed = room.recentFeed.filter((item) =>
+      notExpired(item.kind === 'chat' ? item.envelope.timestamp : item.timestamp),
+    );
+  }
+  const sentIds = new Set<string>();
+  const feed = room.recentFeed ?? [];
+  for (const item of feed) {
+    if (item.kind === 'chat') {
+      sentIds.add(item.envelope.id);
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'chat:message', envelope: item.envelope }));
+    } else if (ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'system:notice', text: item.text, timestamp: item.timestamp }));
+    }
+  }
+  const missed = (room.pendingEnvelopes?.get(username) ?? []).filter((e) => notExpired(e.timestamp));
+  room.pendingEnvelopes?.delete(username);
+  for (const env of missed) {
+    if (sentIds.has(env.id)) continue;
+    if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'chat:message', envelope: env }));
+  }
+}
+
 wss.on('connection', (ws: WebSocket, req) => {
   req.socket?.setNoDelay?.(true);
   let currentRoom: Room | null = null;
@@ -824,23 +901,9 @@ wss.on('connection', (ws: WebSocket, req) => {
         socialUsername = user.username;
         if (currentPeer) {
           currentPeer.username = socialUsername;
-          if (currentRoom?.participantUsernames?.includes(socialUsername)) {
-            const sentIds = new Set<string>();
-            const feed = currentRoom.recentFeed ?? [];
-            for (const item of feed) {
-              if (item.kind === 'chat') {
-                sentIds.add(item.envelope.id);
-                ws.send(JSON.stringify({ type: 'chat:message', envelope: item.envelope }));
-              } else {
-                ws.send(JSON.stringify({ type: 'system:notice', text: item.text, timestamp: item.timestamp }));
-              }
-            }
-            const missed = currentRoom.pendingEnvelopes?.get(socialUsername) ?? [];
-            currentRoom.pendingEnvelopes?.delete(socialUsername);
-            for (const env of missed) {
-              if (sentIds.has(env.id)) continue;
-              ws.send(JSON.stringify({ type: 'chat:message', envelope: env }));
-            }
+          if (currentRoom) {
+            broadcastParticipants(currentRoom);
+            replayFriendRoomFeed(ws, currentRoom, socialUsername);
           }
         }
         let set = onlineSocialSockets.get(socialUsername);
@@ -948,6 +1011,7 @@ wss.on('connection', (ws: WebSocket, req) => {
           id: wId,
           ws,
           displayName: sanitizeText(msg.displayName, 24, 'Guest'),
+          username: socialUsername ?? undefined,
           clientToken: token,
           reason,
         });
@@ -975,6 +1039,7 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       const peer = roomManager.addPeer(room, ws, msg.displayName, token);
+      if (socialUsername) peer.username = socialUsername;
       currentRoom = room;
       currentPeer = peer;
 
@@ -994,6 +1059,9 @@ wss.on('connection', (ws: WebSocket, req) => {
       });
 
       broadcastParticipants(room, peer.id);
+      if (socialUsername) {
+        replayFriendRoomFeed(ws, room, socialUsername);
+      }
 
       const joinText = `${peer.displayName} joined the party`;
       const joinTs = Date.now();
@@ -1348,6 +1416,7 @@ wss.on('connection', (ws: WebSocket, req) => {
           waiting.displayName,
           waiting.clientToken,
         );
+        if (waiting.username) admittedPeer.username = waiting.username;
         // Notify host that knock is resolved
         roomManager.sendToPeer(currentPeer, {
           type: 'room:knock-resolved',
@@ -1368,6 +1437,9 @@ wss.on('connection', (ws: WebSocket, req) => {
           subtitleTrack: currentRoom.subtitleTrack,
         });
         broadcastParticipants(currentRoom, admittedPeer.id);
+        if (admittedPeer.username) {
+          replayFriendRoomFeed(waiting.ws, currentRoom, admittedPeer.username);
+        }
         roomManager.broadcast(currentRoom, {
           type: 'system:notice',
           text: `${admittedPeer.displayName} joined the party`,
@@ -1564,11 +1636,28 @@ wss.on('connection', (ws: WebSocket, req) => {
 
       case 'chat:media-opened': {
         if (typeof msg.msgId !== 'string') return;
+        const openedId = sanitizeText(msg.msgId, 80);
+        if (currentRoom.recentFeed) {
+          currentRoom.recentFeed = currentRoom.recentFeed.filter(
+            (item) => item.kind !== 'chat' || item.envelope.id !== openedId,
+          );
+        }
+        if (currentRoom.recentEnvelopes) {
+          currentRoom.recentEnvelopes = currentRoom.recentEnvelopes.filter((e) => e.id !== openedId);
+        }
+        if (currentRoom.pendingEnvelopes) {
+          for (const [u, list] of currentRoom.pendingEnvelopes.entries()) {
+            currentRoom.pendingEnvelopes.set(
+              u,
+              list.filter((e) => e.id !== openedId),
+            );
+          }
+        }
         roomManager.broadcast(
           currentRoom,
           {
             type: 'chat:media-opened',
-            msgId: sanitizeText(msg.msgId, 80),
+            msgId: openedId,
             viewerId: currentPeer.id,
             viewerName: currentPeer.displayName,
           },
@@ -1598,6 +1687,22 @@ wss.on('connection', (ws: WebSocket, req) => {
         if (!cleanId.startsWith(`${currentPeer.id}-`) && currentPeer.id !== currentRoom.hostId) {
           return;
         }
+        if (currentRoom.recentFeed) {
+          currentRoom.recentFeed = currentRoom.recentFeed.filter(
+            (item) => item.kind !== 'chat' || item.envelope.id !== cleanId,
+          );
+        }
+        if (currentRoom.recentEnvelopes) {
+          currentRoom.recentEnvelopes = currentRoom.recentEnvelopes.filter((e) => e.id !== cleanId);
+        }
+        if (currentRoom.pendingEnvelopes) {
+          for (const [u, list] of currentRoom.pendingEnvelopes.entries()) {
+            currentRoom.pendingEnvelopes.set(
+              u,
+              list.filter((e) => e.id !== cleanId),
+            );
+          }
+        }
         roomManager.broadcast(currentRoom, {
           type: 'chat:delete',
           msgId: cleanId,
@@ -1615,6 +1720,9 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'chat:clear': {
+        if (currentRoom.recentFeed) currentRoom.recentFeed.length = 0;
+        if (currentRoom.recentEnvelopes) currentRoom.recentEnvelopes.length = 0;
+        currentRoom.pendingEnvelopes?.clear();
         roomManager.broadcast(currentRoom, {
           type: 'chat:clear',
         });

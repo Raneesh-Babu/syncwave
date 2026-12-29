@@ -9,7 +9,10 @@ import {
   Check,
   ClipboardPaste,
   Compass,
+  Copy,
   Download,
+  Eye,
+  EyeOff,
   FileVideo,
   Globe,
   HardDrive,
@@ -55,7 +58,10 @@ import {
   decryptIncomingDirectMessage,
   encryptDirectMessageForFriend,
   formatLastSeen,
+  generateAndBindRecoveryKey,
+  getSavedRecoveryKey,
   getSavedSocialProfile,
+  recoverAccountWithKey,
   subscribeToWebPush,
   type DecryptedDm,
   type SocialProfile,
@@ -197,6 +203,13 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [notifThumb, setNotifThumb] = useState<string>(() => localStorage.getItem('syncwave:notifThumb') || '');
   const [settingsAccountMsg, setSettingsAccountMsg] = useState<string | null>(null);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [recoveryKey, setRecoveryKey] = useState<string | null>(() => getSavedRecoveryKey());
+  const [showRecoveryKey, setShowRecoveryKey] = useState(false);
+  const [copiedRecoveryKey, setCopiedRecoveryKey] = useState(false);
+  const [recoverUsernameInput, setRecoverUsernameInput] = useState('');
+  const [recoverKeyInput, setRecoverKeyInput] = useState('');
+  const [recovering, setRecovering] = useState(false);
+  const [showRecoveryBanner, setShowRecoveryBanner] = useState(false);
   const [userSearch, setUserSearch] = useState('');
   const [searchResults, setSearchResults] = useState<
     Array<{ username: string; displayName: string; online: boolean; lastSeen: number }>
@@ -228,6 +241,33 @@ export const Lobby: React.FC<LobbyProps> = ({
       // ignore
     }
   }, [socialProfile]);
+
+  useEffect(() => {
+    const clearBadge = () => {
+      if (document.visibilityState === 'visible') {
+        void (navigator as Navigator & { clearAppBadge?: () => Promise<void> }).clearAppBadge?.().catch(() => {});
+      }
+    };
+    clearBadge();
+    document.addEventListener('visibilitychange', clearBadge);
+    return () => document.removeEventListener('visibilitychange', clearBadge);
+  }, []);
+
+  useEffect(() => {
+    const total =
+      Object.values(unreadDmMap).reduce((a, b) => a + b, 0) +
+      socialFriends.filter((f) => f.status === 'pending_in').length +
+      (incomingInvite ? 1 : 0);
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (total > 0 && document.visibilityState !== 'visible') {
+      void nav.setAppBadge?.(total).catch(() => {});
+    } else if (total === 0) {
+      void nav.clearAppBadge?.().catch(() => {});
+    }
+  }, [unreadDmMap, socialFriends, incomingInvite]);
 
   useEffect(() => {
     if (!socialProfile) return;
@@ -343,6 +383,10 @@ export const Lobby: React.FC<LobbyProps> = ({
         setUsernameError(res.error);
       } else {
         setSocialProfile(res.profile);
+        if (res.recoveryKey) {
+          setRecoveryKey(res.recoveryKey);
+          setShowRecoveryBanner(true);
+        }
         setUsernameInput('');
       }
     } finally {
@@ -422,18 +466,28 @@ export const Lobby: React.FC<LobbyProps> = ({
 
   const handleDeleteSocialAccount = async () => {
     if (!socialProfile) return;
-    const res = await fetch('/api/users/me', {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ userToken: socialProfile.userToken }),
-    });
-    if (res.ok) {
-      clearSocialAccountLocal();
-      setSocialProfile(null);
-      setSocialFriends([]);
-      setBlockedUsers([]);
-      setConfirmDeleteAccount(false);
-      setSettingsAccountMsg('Account deleted.');
+    setSettingsAccountMsg(null);
+    setUsernameError(null);
+    try {
+      const res = await fetch(`/api/users/me?userToken=${encodeURIComponent(socialProfile.userToken)}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userToken: socialProfile.userToken }),
+      });
+      if (res.ok || res.status === 404) {
+        clearSocialAccountLocal();
+        setSocialProfile(null);
+        setRecoveryKey(null);
+        setSocialFriends([]);
+        setBlockedUsers([]);
+        setConfirmDeleteAccount(false);
+        setSettingsAccountMsg('Account deleted.');
+      } else {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setUsernameError(data.error || 'Could not delete account.');
+      }
+    } catch {
+      setUsernameError('Network error while deleting account.');
     }
   };
 
@@ -1470,6 +1524,44 @@ export const Lobby: React.FC<LobbyProps> = ({
               </p>
             )}
 
+            {showRecoveryBanner && recoveryKey && (
+              <div className="syncwave-card rounded-2xl p-3.5 border border-[#00E5FF]/35 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-[#00E5FF]">Save Your Recovery Key</p>
+                    <p className="text-[11px] text-slate-300 mt-0.5">
+                      Keep this key safe to restore @{socialProfile?.username} if you ever uninstall SyncWave.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowRecoveryBanner(false)}
+                    className="p-1 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(recoveryKey);
+                        setCopiedRecoveryKey(true);
+                        setTimeout(() => setCopiedRecoveryKey(false), 1800);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-xl syncwave-cyan-btn text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    {copiedRecoveryKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedRecoveryKey ? 'Copied!' : 'Copy Recovery Key'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {!socialProfile ? (
               <form onSubmit={handleClaimUsername} className="syncwave-card rounded-2xl p-4 space-y-3 border border-[#00E5FF]/25">
                 <div>
@@ -1497,6 +1589,13 @@ export const Lobby: React.FC<LobbyProps> = ({
                   </button>
                 </div>
                 {usernameError && <p className="text-xs text-rose-400">{usernameError}</p>}
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('settings')}
+                  className="text-[11px] text-[#00E5FF] hover:underline"
+                >
+                  Already have a @username? Recover in Settings →
+                </button>
               </form>
             ) : (
               <div className="space-y-3">
@@ -1779,6 +1878,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                         setUsernameError(res.error);
                       } else {
                         setSocialProfile(res.profile);
+                        if (res.recoveryKey) setRecoveryKey(res.recoveryKey);
                         setUsernameInput('');
                         setSettingsAccountMsg(`Saved @${res.profile.username}`);
                       }
@@ -1806,8 +1906,69 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </form>
                 {usernameError && <p className="text-rose-400">{usernameError}</p>}
                 {settingsAccountMsg && <p className="text-emerald-300">{settingsAccountMsg}</p>}
-                {socialProfile && (
-                  <div className="pt-1">
+                {socialProfile ? (
+                  <>
+                    {/* High-Security Recovery Key (Masked + View + Copy) */}
+                    <div className="p-2.5 rounded-xl bg-[#0A0F1C] border border-white/10 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
+                          <KeyRound className="w-3.5 h-3.5 text-[#00E5FF]" />
+                          Recovery Key (Save to restore account)
+                        </span>
+                      </div>
+                      {recoveryKey ? (
+                        <div className="flex items-center gap-2">
+                          <code className="flex-1 text-[11px] font-mono text-emerald-300 bg-white/[0.03] px-2.5 py-1.5 rounded-lg truncate">
+                            {showRecoveryKey
+                              ? recoveryKey
+                              : 'SWK-••••-••••-••••-••••-••••-••••-••••-••••'}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => setShowRecoveryKey((v) => !v)}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300"
+                            title={showRecoveryKey ? 'Hide key' : 'View key'}
+                          >
+                            {showRecoveryKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText(recoveryKey);
+                                setCopiedRecoveryKey(true);
+                                setTimeout(() => setCopiedRecoveryKey(false), 1800);
+                              } catch {
+                                // ignore
+                              }
+                            }}
+                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#00E5FF]"
+                            title="Copy recovery key"
+                          >
+                            {copiedRecoveryKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await generateAndBindRecoveryKey(socialProfile);
+                            if (res.ok) {
+                              setSocialProfile(res.profile);
+                              setRecoveryKey(res.recoveryKey);
+                              setSettingsAccountMsg('Recovery key generated & linked.');
+                            } else {
+                              setUsernameError(res.error);
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] text-[11px] font-semibold"
+                        >
+                          Generate &amp; Link Recovery Key
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="pt-1">
                     {!confirmDeleteAccount ? (
                       <button
                         type="button"
@@ -1835,7 +1996,64 @@ export const Lobby: React.FC<LobbyProps> = ({
                         </button>
                       </div>
                     )}
-                  </div>
+                    </div>
+                  </>
+                ) : (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setSettingsAccountMsg(null);
+                      setUsernameError(null);
+                      setRecovering(true);
+                      try {
+                        const res = await recoverAccountWithKey(recoverUsernameInput, recoverKeyInput);
+                        if (!res.ok) {
+                          setUsernameError(res.error);
+                        } else {
+                          setSocialProfile(res.profile);
+                          setRecoveryKey(res.recoveryKey);
+                          setRecoverUsernameInput('');
+                          setRecoverKeyInput('');
+                          setSettingsAccountMsg(`Recovered @${res.profile.username}!`);
+                        }
+                      } finally {
+                        setRecovering(false);
+                      }
+                    }}
+                    className="pt-2 border-t border-white/10 space-y-2"
+                  >
+                    <p className="text-[11px] font-semibold text-slate-300">
+                      Reinstalled? Recover existing @username
+                    </p>
+                    <input
+                      type="text"
+                      value={recoverUsernameInput}
+                      onChange={(e) =>
+                        setRecoverUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+                      }
+                      placeholder="@username"
+                      maxLength={20}
+                      required
+                      className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
+                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="password"
+                        value={recoverKeyInput}
+                        onChange={(e) => setRecoverKeyInput(e.target.value)}
+                        placeholder="Recovery Key (SWK-...)"
+                        required
+                        className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={recovering || recoverUsernameInput.length < 3 || !recoverKeyInput.trim()}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 disabled:opacity-40 text-xs font-semibold shrink-0"
+                      >
+                        {recovering ? 'Recovering…' : 'Recover'}
+                      </button>
+                    </div>
+                  </form>
                 )}
               </div>
 
@@ -1863,7 +2081,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                         const file = e.target.files?.[0];
                         if (!file) return;
                         try {
-                          const dataUrl = await compressImageToDataUrl(file, 64, 0.72);
+                          const dataUrl = await compressImageToDataUrl(file, 48, 0.65);
                           setNotifThumb(dataUrl);
                           localStorage.setItem('syncwave:notifThumb', dataUrl);
                           if (socialProfile) {

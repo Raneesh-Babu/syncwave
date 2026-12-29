@@ -945,9 +945,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       return <React.Fragment key={idx}>{part}</React.Fragment>;
     });
 
+    const showPreview = Boolean(firstUrl && !(isSpoiler && !isRevealed));
     const content = (
       <>
-        {firstUrl && <LinkPreviewCard url={firstUrl} isLight={isLightChat} />}
+        {showPreview && firstUrl && <LinkPreviewCard url={firstUrl} isLight={isLightChat} />}
         {rendered}
       </>
     );
@@ -960,7 +961,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           className="text-left blur-sm hover:blur-none transition-all cursor-pointer"
           title="Click to reveal spoiler"
         >
-          {content}
+          {rendered}
         </button>
       );
     }
