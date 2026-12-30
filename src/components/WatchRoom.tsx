@@ -181,6 +181,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   >([]);
   const [swapPeerId, setSwapPeerId] = useState<string>('');
   const [audioMode, setAudioMode] = useState(false);
+  const [autoPlayNext, setAutoPlayNext] = useState(true);
   const audioModeRef = useRef(false);
   audioModeRef.current = audioMode;
   const [mediaProgress, setMediaProgress] = useState<{ cur: number; dur: number }>({ cur: 0, dur: 0 });
@@ -1469,8 +1470,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         sourceUrl: item.sourceUrl,
         sourceTitle: item.sourceTitle,
       });
+      broadcastP2pPlayback('play', 0);
+      sendWs({ type: 'playback:update', action: 'play', position: 0 });
     },
-    [canControl, queue, sendWs],
+    [canControl, queue, sendWs, broadcastP2pPlayback],
   );
 
   const handleNextTrack = useCallback(() => {
@@ -1510,10 +1513,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       sendWs({ type: 'playback:update', action: 'play', position: 0 });
       return;
     }
-    if (queue.length > 0) {
+    if (autoPlayNext && queue.length > 0) {
       handleNextTrack();
     }
-  }, [canControl, repeatMode, queue.length, broadcastP2pPlayback, sendWs, handleNextTrack]);
+  }, [canControl, repeatMode, autoPlayNext, queue.length, broadcastP2pPlayback, sendWs, handleNextTrack]);
 
   const handleSendChat = async (
     text: string,
@@ -2188,6 +2191,16 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             >
               <Repeat className="w-3 h-3" />
               {repeatMode === 'one' ? '1' : repeatMode === 'all' ? 'A' : ''}
+            </button>
+            <button
+              type="button"
+              onClick={() => setAutoPlayNext((v) => !v)}
+              className={`px-1.5 py-1 rounded-lg text-[10px] font-bold ${
+                autoPlayNext ? 'bg-[#00E5FF]/25 text-[#00E5FF]' : 'bg-white/10 opacity-70'
+              }`}
+              title={autoPlayNext ? 'Auto-Play Next: ON' : 'Auto-Play Next: OFF'}
+            >
+              Auto
             </button>
             <button
               type="button"

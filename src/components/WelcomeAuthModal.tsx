@@ -84,20 +84,20 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
       : !loading && username.length >= 3 && Boolean(recoveryKeyInput.trim());
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-[#F4F7FB]">
-      {/* Ambient Pastel Mesh Gradient Background */}
+    <div className="fixed inset-0 z-50 overflow-y-auto flex items-center justify-center p-4 bg-[#080C16]">
+      {/* Ambient Mesh Gradient Background */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 animate-mesh-drift"
         style={{
           background:
-            'radial-gradient(circle at 18% 18%, rgba(167, 139, 250, 0.22) 0%, transparent 48%), radial-gradient(circle at 85% 22%, rgba(6, 182, 212, 0.22) 0%, transparent 46%), radial-gradient(circle at 75% 82%, rgba(56, 189, 248, 0.16) 0%, transparent 48%)',
+            'radial-gradient(circle at 18% 18%, rgba(124, 58, 237, 0.2) 0%, transparent 48%), radial-gradient(circle at 85% 22%, rgba(0, 229, 255, 0.18) 0%, transparent 46%), radial-gradient(circle at 75% 82%, rgba(56, 189, 248, 0.14) 0%, transparent 48%)',
         }}
       />
 
       <div className="relative w-full max-w-md space-y-4 my-auto">
         {/* Top Hero Brand Card */}
-        <div className="animate-card-cascade rounded-3xl p-5 space-y-3.5 bg-white/80 backdrop-blur-xl border border-cyan-500/20 shadow-[0_12px_40px_rgba(8,145,178,0.10)]">
+        <div className="animate-card-cascade syncwave-hero-border rounded-3xl p-5 space-y-3.5 backdrop-blur-xl shadow-2xl">
           <div className="flex items-center gap-3.5">
             <img
               src="/icon.svg"
@@ -105,10 +105,10 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
               className="w-12 h-12 rounded-2xl shrink-0 animate-logo-surge"
             />
             <div className="animate-field-swap">
-              <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-                Sync<span className="text-[#0284C7]">Wave</span>
+              <h1 className="text-xl font-extrabold tracking-tight text-white">
+                Sync<span className="text-[#00E5FF]">Wave</span>
               </h1>
-              <p className="text-xs text-slate-600">
+              <p className="text-xs text-slate-300">
                 Watch together, listen together &amp; chat privately
               </p>
             </div>
@@ -116,29 +116,29 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
 
           <div className="grid grid-cols-3 gap-2 pt-0.5 text-[11px]">
             <div
-              className="group animate-field-swap rounded-2xl bg-sky-50/90 border border-sky-200/80 p-2.5 text-center transition-transform duration-200 hover:-translate-y-0.5"
+              className="group animate-field-swap rounded-2xl bg-white/[0.04] border border-white/10 p-2.5 text-center transition-transform duration-200 hover:-translate-y-0.5"
               style={{ animationDelay: '40ms' }}
             >
-              <Sparkles className="w-4 h-4 text-[#0284C7] mx-auto mb-1 transition-transform duration-300 group-hover:scale-110" />
-              <span className="text-slate-700 font-medium leading-tight block">
+              <Sparkles className="w-4 h-4 text-[#00E5FF] mx-auto mb-1 transition-transform duration-300 group-hover:scale-110" />
+              <span className="text-slate-200 font-medium leading-tight block">
                 Synced Video &amp; Music
               </span>
             </div>
             <div
-              className="group animate-field-swap rounded-2xl bg-emerald-50/90 border border-emerald-200/80 p-2.5 text-center transition-transform duration-200 hover:-translate-y-0.5"
+              className="group animate-field-swap rounded-2xl bg-white/[0.04] border border-white/10 p-2.5 text-center transition-transform duration-200 hover:-translate-y-0.5"
               style={{ animationDelay: '100ms' }}
             >
-              <Lock className="w-4 h-4 text-emerald-600 mx-auto mb-1 transition-transform duration-300 group-hover:-rotate-6" />
-              <span className="text-slate-700 font-medium leading-tight block">
+              <Lock className="w-4 h-4 text-emerald-400 mx-auto mb-1 transition-transform duration-300 group-hover:-rotate-6" />
+              <span className="text-slate-200 font-medium leading-tight block">
                 Zero-Storage E2EE Chat
               </span>
             </div>
             <div
-              className="group animate-field-swap rounded-2xl bg-violet-50/90 border border-violet-200/80 p-2.5 text-center transition-transform duration-200 hover:-translate-y-0.5"
+              className="group animate-field-swap rounded-2xl bg-white/[0.04] border border-white/10 p-2.5 text-center transition-transform duration-200 hover:-translate-y-0.5"
               style={{ animationDelay: '160ms' }}
             >
-              <ShieldCheck className="w-4 h-4 text-violet-600 mx-auto mb-1 transition-transform duration-300 group-hover:scale-110" />
-              <span className="text-slate-700 font-medium leading-tight block">
+              <ShieldCheck className="w-4 h-4 text-violet-300 mx-auto mb-1 transition-transform duration-300 group-hover:scale-110" />
+              <span className="text-slate-200 font-medium leading-tight block">
                 Crypto Key Identity
               </span>
             </div>
@@ -147,21 +147,21 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
 
         {/* Bottom Auth Card */}
         {createdSession ? (
-          <div className="animate-modal-pop rounded-3xl p-5 space-y-4 bg-white/95 backdrop-blur-xl border border-emerald-500/30 shadow-[0_16px_48px_rgba(15,23,42,0.08)]">
+          <div className="animate-modal-pop syncwave-card rounded-3xl p-5 space-y-4 border border-emerald-500/30 shadow-2xl">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-700 shrink-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
                 <KeyRound className="w-4 h-4" />
               </div>
               <div>
-                <h2 className="text-sm font-bold text-slate-900">Save Your Recovery Key</h2>
-                <p className="text-[11px] text-slate-600">
-                  Use <span className="font-mono text-[#0284C7]">@{createdSession.profile.username}</span> + this key to log back in anytime.
+                <h2 className="text-sm font-bold text-white">Save Your Recovery Key</h2>
+                <p className="text-[11px] text-slate-300">
+                  Use <span className="font-mono text-[#00E5FF]">@{createdSession.profile.username}</span> + this key to log back in anytime.
                 </p>
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-slate-100 border border-slate-200 flex items-center gap-2">
-              <code className="flex-1 text-xs font-mono text-emerald-700 break-all">
+            <div className="p-3 rounded-xl bg-[#0A0F1C] border border-white/10 flex items-center gap-2">
+              <code className="flex-1 text-xs font-mono text-emerald-300 break-all">
                 {createdSession.recoveryKey}
               </code>
               <button
@@ -175,14 +175,14 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                     // ignore
                   }
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-[#0284C7] text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-transform active:scale-95"
+                className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-[#00E5FF] text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-transform active:scale-95"
               >
                 {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                 {copied ? 'Copied' : 'Copy'}
               </button>
             </div>
 
-            <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+            <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
               Note: Accounts inactive for 30 days are automatically removed and the @username is released.
             </p>
 
@@ -195,9 +195,9 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
             </button>
           </div>
         ) : (
-          <div className="animate-card-slide-up rounded-3xl p-5 space-y-4 bg-white/95 backdrop-blur-xl border border-slate-200/80 shadow-[0_16px_48px_rgba(15,23,42,0.08)]">
+          <div className="animate-card-slide-up syncwave-card rounded-3xl p-5 space-y-4 shadow-2xl">
             {/* Sliding Capsule Switcher */}
-            <div className="relative grid grid-cols-2 p-1 rounded-full bg-slate-100 border border-slate-200/80">
+            <div className="relative grid grid-cols-2 p-1 rounded-full bg-[#0A0F1C] border border-white/10">
               <div
                 aria-hidden="true"
                 className="auth-pill-slider absolute top-1 bottom-1 left-1 w-[calc(50%-0.25rem)] pointer-events-none"
@@ -217,13 +217,8 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                   setMode('signup');
                   setError(null);
                 }}
-                style={
-                  mode === 'signup'
-                    ? { color: '#FFFFFF' }
-                    : undefined
-                }
                 className={`relative z-10 py-2 rounded-full text-xs font-semibold transition-colors duration-200 ${
-                  mode === 'signup' ? '' : 'text-slate-600 hover:text-slate-900'
+                  mode === 'signup' ? 'syncwave-cyan-btn !bg-none !shadow-none' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 Create Account
@@ -234,13 +229,8 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                   setMode('login');
                   setError(null);
                 }}
-                style={
-                  mode === 'login'
-                    ? { color: '#FFFFFF' }
-                    : undefined
-                }
                 className={`relative z-10 py-2 rounded-full text-xs font-semibold transition-colors duration-200 ${
-                  mode === 'login' ? '' : 'text-slate-600 hover:text-slate-900'
+                  mode === 'login' ? 'syncwave-cyan-btn !bg-none !shadow-none' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 Log In with Key
@@ -252,7 +242,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
               <div>
                 <label
                   key={`label1-${mode}`}
-                  className="animate-field-swap block text-xs font-medium text-slate-700 mb-1.5"
+                  className="animate-field-swap block text-xs font-medium text-slate-300 mb-1.5"
                 >
                   {mode === 'signup' ? 'Display Name' : 'Username'}
                 </label>
@@ -271,7 +261,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                       placeholder="e.g. Raneesh Babu"
                       maxLength={32}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 focus:border-[#0284C7] focus:bg-white rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition-colors"
+                      className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF] rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none transition-colors"
                     />
                   ) : (
                     <input
@@ -283,7 +273,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                       placeholder="@username"
                       maxLength={20}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 focus:border-[#0284C7] focus:bg-white rounded-xl pl-10 pr-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 outline-none transition-colors"
+                      className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF] rounded-xl pl-10 pr-3.5 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 outline-none transition-colors"
                     />
                   )}
                 </div>
@@ -293,7 +283,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
               <div>
                 <label
                   key={`label2-${mode}`}
-                  className="animate-field-swap block text-xs font-medium text-slate-700 mb-1.5"
+                  className="animate-field-swap block text-xs font-medium text-slate-300 mb-1.5"
                 >
                   {mode === 'signup' ? 'Username' : 'Recovery Key'}
                 </label>
@@ -318,7 +308,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                       placeholder="@username"
                       maxLength={20}
                       required
-                      className="w-full bg-slate-50 border border-slate-200 focus:border-[#0284C7] focus:bg-white rounded-xl pl-10 pr-3.5 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 outline-none transition-colors"
+                      className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF] rounded-xl pl-10 pr-3.5 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 outline-none transition-colors"
                     />
                   ) : (
                     <>
@@ -328,7 +318,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                         onChange={(e) => setRecoveryKeyInput(e.target.value)}
                         placeholder="SWK-XXXX-XXXX..."
                         required
-                        className="w-full bg-slate-50 border border-slate-200 focus:border-[#0284C7] focus:bg-white rounded-xl pl-10 pr-20 py-2.5 text-sm font-mono text-slate-900 placeholder:text-slate-400 outline-none transition-colors"
+                        className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF] rounded-xl pl-10 pr-20 py-2.5 text-sm font-mono text-white placeholder:text-slate-500 outline-none transition-colors"
                       />
                       <button
                         type="button"
@@ -343,7 +333,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                             setError('Clipboard access denied — please paste manually.');
                           }
                         }}
-                        className="absolute right-1.5 px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-[#0284C7] text-[11px] font-semibold inline-flex items-center gap-1 shadow-xs transition-transform active:scale-95"
+                        className="absolute right-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-[#00E5FF] text-[11px] font-semibold inline-flex items-center gap-1 transition-transform active:scale-95"
                         title="Paste Recovery Key"
                       >
                         <ClipboardPaste className="w-3.5 h-3.5" />
@@ -357,13 +347,13 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
               {/* Smoothly collapsing 30-day inactivity notice */}
               <div className="auth-collapse" data-collapsed={mode === 'login'}>
                 <div>
-                  <p className="text-[11px] text-slate-500 leading-relaxed pt-0.5">
+                  <p className="text-[11px] text-slate-400 leading-relaxed pt-0.5">
                     Inactive accounts with no activity for 30 days are automatically removed.
                   </p>
                 </div>
               </div>
 
-              {error && <p className="text-xs text-rose-700 animate-fade-in">{error}</p>}
+              {error && <p className="text-xs text-rose-400 animate-fade-in">{error}</p>}
 
               <button
                 type="submit"
@@ -391,11 +381,11 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
               <button
                 type="button"
                 onClick={() => onContinueAsGuest(displayName.trim() || 'Guest')}
-                className="group inline-flex items-center gap-1.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors"
+                className="group inline-flex items-center gap-1.5 py-1 text-xs font-medium text-slate-400 hover:text-white transition-colors"
               >
                 <span className="relative">
                   Continue as Guest for now
-                  <span className="absolute left-0 -bottom-0.5 w-full h-px bg-slate-400 scale-x-100 origin-left transition-transform duration-200 group-hover:bg-slate-900" />
+                  <span className="absolute left-0 -bottom-0.5 w-full h-px bg-slate-500 scale-x-100 origin-left transition-transform duration-200 group-hover:bg-current" />
                 </span>
                 <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-[3px]" />
               </button>

@@ -318,8 +318,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           }
           onPlaybackAction('seek', next);
         });
-        safeSetHandler('previoustrack', onPrevTrack ? () => onPrevTrack() : null);
-        safeSetHandler('nexttrack', onNextTrack ? () => onNextTrack() : null);
+        safeSetHandler('previoustrack', canControl && onPrevTrack ? () => onPrevTrack() : null);
+        safeSetHandler('nexttrack', canControl && onNextTrack ? () => onNextTrack() : null);
       } else {
         safeSetHandler('play', null);
         safeSetHandler('pause', null);
@@ -1298,6 +1298,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             }}
             onCanPlay={() => {
               isBufferingRef.current = false;
+              const v = videoRef.current;
+              if (v && playbackStateRef.current.isPlaying && v.paused) {
+                suppressPlay(500);
+                v.play().catch(() => {});
+              }
             }}
             onWaiting={() => {
               isBufferingRef.current = true;

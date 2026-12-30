@@ -9,6 +9,7 @@ export function getStoredTheme(): ThemeMode {
 
 export function applyTheme(mode: ThemeMode): void {
   const root = document.documentElement;
+  root.style.colorScheme = mode;
   if (mode === 'light') {
     root.classList.add('light');
     root.classList.remove('dark');

@@ -5,12 +5,14 @@ import { SYNCWAVE_CHANGELOG } from '../lib/changelog.ts';
 interface VersionHistoryModalProps {
   buildId: string;
   buildTime: string;
+  isNewUpdate?: boolean;
   onClose: () => void;
 }
 
 export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
   buildId,
   buildTime,
+  isNewUpdate = false,
   onClose,
 }) => {
   return (
@@ -19,14 +21,16 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md syncwave-card rounded-2xl border border-white/15 shadow-2xl flex flex-col max-h-[82vh] overflow-hidden"
+        className="w-full max-w-md syncwave-card rounded-2xl border border-white/15 shadow-2xl flex flex-col max-h-[82vh] overflow-hidden animate-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Activity className="w-4 h-4 text-[#00E5FF]" />
             <div>
-              <h3 className="text-sm font-bold text-white">SyncWave Update History</h3>
+              <h3 className="text-sm font-bold text-white">
+                {isNewUpdate ? "What's New in SyncWave" : 'SyncWave Update History'}
+              </h3>
               <p className="text-[11px] font-mono text-slate-400">
                 Build {buildId} • {buildTime}
               </p>
@@ -56,7 +60,12 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
                   <Sparkles className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" />
                   <span className="text-xs font-bold text-white">{entry.title}</span>
                 </div>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 text-[#00E5FF] shrink-0">
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 text-[#00E5FF] shrink-0 inline-flex items-center gap-1">
+                  {idx === 0 && isNewUpdate && (
+                    <span className="px-1 py-0.2 rounded bg-emerald-500/25 text-emerald-300 text-[9px] font-bold">
+                      NEW
+                    </span>
+                  )}
                   {entry.version}
                 </span>
               </div>
@@ -72,6 +81,18 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
             </div>
           ))}
         </div>
+
+        {isNewUpdate && (
+          <div className="px-4 py-3 border-t border-white/10 shrink-0">
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-full py-2.5 rounded-xl syncwave-cyan-btn text-xs font-bold"
+            >
+              Got It
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

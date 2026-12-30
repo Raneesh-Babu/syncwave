@@ -23,6 +23,7 @@ import {
   MessageSquare,
   Moon,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -69,6 +70,7 @@ import {
 } from '../lib/socialClient.ts';
 import { compressImageToDataUrl } from '../lib/subtitleUtils.ts';
 import { playReceivePing } from '../lib/soundUtils.ts';
+import { SYNCWAVE_CHANGELOG } from '../lib/changelog.ts';
 import { useTheme } from '../lib/theme.ts';
 import { VersionHistoryModal } from './VersionHistoryModal.tsx';
 import { WelcomeAuthModal } from './WelcomeAuthModal.tsx';
@@ -218,6 +220,11 @@ export const Lobby: React.FC<LobbyProps> = ({
   >([]);
   const [socialFeedback, setSocialFeedback] = useState<string | null>(null);
   const [showVersionHistory, setShowVersionHistory] = useState(false);
+  const [isNewUpdateModal, setIsNewUpdateModal] = useState(false);
+  const [autoRefreshLobby, setAutoRefreshLobby] = useState<boolean>(
+    () => localStorage.getItem('syncwave:autoRefresh') !== 'false',
+  );
+  const [refreshingApp, setRefreshingApp] = useState(false);
   const versionHoldTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [unreadDmMap, setUnreadDmMap] = useState<Record<string, number>>({});
   const [inAppInvites, setInAppInvites] = useState<RoomInvitePayload[]>([]);
@@ -258,6 +265,22 @@ export const Lobby: React.FC<LobbyProps> = ({
       // ignore
     }
   }, [socialProfile]);
+
+  useEffect(() => {
+    if (showWelcomeAuth || initialRoomId) return;
+    const latest = SYNCWAVE_CHANGELOG[0]?.version;
+    if (!latest) return;
+    try {
+      const seen = localStorage.getItem('syncwave:lastSeenVersion');
+      if (seen !== latest) {
+        localStorage.setItem('syncwave:lastSeenVersion', latest);
+        setIsNewUpdateModal(true);
+        setShowVersionHistory(true);
+      }
+    } catch {
+      // ignore
+    }
+  }, [showWelcomeAuth, initialRoomId]);
 
   useEffect(() => {
     const clearBadge = () => {
@@ -763,13 +786,14 @@ export const Lobby: React.FC<LobbyProps> = ({
   useEffect(() => {
     if (activeNav !== 'discover' && activeNav !== 'parties') return;
     fetchLobbyData();
+    if (!autoRefreshLobby) return;
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') {
         fetchLobbyData();
       }
     }, 5000);
     return () => clearInterval(timer);
-  }, [fetchLobbyData, activeNav]);
+  }, [fetchLobbyData, activeNav, autoRefreshLobby]);
 
   useEffect(() => {
     if (!initialRoomId) return;
@@ -1994,7 +2018,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                 <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
                   Display Name
                 </label>
-                <div className="flex items-center gap-2.5 bg-white/80 border border-white/15 focus-within:border-[#00E5FF] rounded-2xl px-3.5 py-2.5 transition-colors">
+                <div className="flex items-center gap-2.5 bg-[#0A0F1C]/80 border border-white/10 focus-within:border-[#00E5FF] rounded-2xl px-3.5 py-2.5 transition-colors">
                   <User className="w-4 h-4 text-slate-400 shrink-0" />
                   <input
                     type="text"
@@ -2344,6 +2368,75 @@ export const Lobby: React.FC<LobbyProps> = ({
                   >
                     {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
                     {theme === 'light' ? 'Dark' : 'Light'}
+                  </button>
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center text-sky-300 shrink-0">
+                      <RefreshCw className={`w-4 h-4 ${refreshingApp ? 'animate-spin' : ''}`} />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-white">Refresh App &amp; Updates</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Check for new updates and reload SyncWave
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={refreshingApp}
+                    onClick={async () => {
+                      if (refreshingApp) return;
+                      setRefreshingApp(true);
+                      try {
+                        if ('serviceWorker' in navigator) {
+                          const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+                          await reg?.update().catch(() => {});
+                        }
+                      } catch {
+                        // ignore
+                      }
+                      window.location.reload();
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingApp ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="p-4 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                      <Activity className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-white">Auto-Refresh Live Parties</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {autoRefreshLobby ? 'Updates every 5s in Discover & Parties' : 'Paused to save battery & data'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoRefreshLobby}
+                    onClick={() => {
+                      const next = !autoRefreshLobby;
+                      setAutoRefreshLobby(next);
+                      localStorage.setItem('syncwave:autoRefresh', next ? 'true' : 'false');
+                    }}
+                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 ${
+                      autoRefreshLobby ? 'bg-emerald-500' : 'bg-slate-600'
+                    }`}
+                    title={autoRefreshLobby ? 'Turn off auto-refresh' : 'Turn on auto-refresh'}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                        autoRefreshLobby ? 'translate-x-5.5' : 'translate-x-0.5'
+                      }`}
+                    />
                   </button>
                 </div>
 
@@ -3117,12 +3210,18 @@ export const Lobby: React.FC<LobbyProps> = ({
             setRecoveryKey(key);
             setDisplayName(profile.displayName);
             localStorage.setItem('syncwave:name', profile.displayName);
+            if (SYNCWAVE_CHANGELOG[0]?.version) {
+              localStorage.setItem('syncwave:lastSeenVersion', SYNCWAVE_CHANGELOG[0].version);
+            }
             setShowWelcomeAuth(false);
             void refreshSocialFriends();
           }}
           onContinueAsGuest={(guestName) => {
             if (guestName && guestName !== 'Guest') {
               saveDisplayName(guestName);
+            }
+            if (SYNCWAVE_CHANGELOG[0]?.version) {
+              localStorage.setItem('syncwave:lastSeenVersion', SYNCWAVE_CHANGELOG[0].version);
             }
             sessionStorage.setItem('syncwave:guestSkipped', '1');
             setShowWelcomeAuth(false);
@@ -3133,7 +3232,11 @@ export const Lobby: React.FC<LobbyProps> = ({
         <VersionHistoryModal
           buildId={typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
           buildTime={typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : 'dev'}
-          onClose={() => setShowVersionHistory(false)}
+          isNewUpdate={isNewUpdateModal}
+          onClose={() => {
+            setShowVersionHistory(false);
+            setIsNewUpdateModal(false);
+          }}
         />
       )}
     </div>

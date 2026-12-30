@@ -7,6 +7,41 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.50',
+    date: '30/12/2026',
+    title: 'Settings Refresh App & Auto-Refresh Toggle',
+    items: [
+      'Added a 1-tap Refresh App & Updates button in Settings to check for Service Worker updates and reload SyncWave.',
+      'Added an Auto-Refresh Live Parties toggle (ON/OFF) in Settings to control 5s background polling.',
+    ],
+  },
+  {
+    version: 'v3.49',
+    date: '30/12/2026',
+    title: 'Dark Mode Settings, Gesture Bar & Auth Screen Fixes',
+    items: [
+      'Fixed the white Display Name input box in Dark Mode Settings and synced color-scheme so Android\'s bottom gesture bar matches Dark/Light mode.',
+      'Updated the Welcome Sign Up / Log In screen to support both Dark Mode and Light Mode seamlessly.',
+    ],
+  },
+  {
+    version: 'v3.48',
+    date: '30/12/2026',
+    title: 'One-Time Update Changelog Modal',
+    items: [
+      'Automatically opens a "What\'s New in SyncWave" changelog modal once per new version update (without interrupting onboarding or direct party invites).',
+    ],
+  },
+  {
+    version: 'v3.47',
+    date: '30/12/2026',
+    title: 'Background Play, Lock-Screen Next & Auto-Play Next',
+    items: [
+      'Ensured queue track switches (Next button & Auto-Play on track end) immediately broadcast play state and resume playback on canplay in background/locked-screen mode.',
+      'Added an Auto-Play Next toggle in the Audio Mode mini-bar and gated MediaSession Next/Prev handlers to hosts/controllers.',
+    ],
+  },
+  {
     version: 'v3.46',
     date: '30/12/2026',
     title: 'Fix Private Chat "Invalid passphrase" & Session Key Sync',
