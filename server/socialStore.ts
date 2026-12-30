@@ -875,11 +875,49 @@ class SocialStore {
   }
 
   async sendPushToUser(
-    _username: string,
-    _payload: { title: string; body: string; url?: string; tag?: string },
+    username: string,
+    payload: { title: string; body: string; url?: string; tag?: string },
   ): Promise<void> {
-    // Web Push notifications temporarily disabled in favor of in-app modal alerts.
-    return;
+    const key = username.toLowerCase();
+    const list = this.pushSubs.get(key);
+    if (!list?.length) return;
+    const targetUser = this.usersByUsername.get(key);
+    const fullPayload = targetUser?.notificationIcon
+      ? { ...payload, icon: targetUser.notificationIcon, badge: targetUser.notificationIcon }
+      : payload;
+    let json = JSON.stringify(fullPayload);
+    if (json.length > 3600) {
+      json = JSON.stringify(payload);
+    }
+    const deadEndpoints = new Set<string>();
+    await Promise.all(
+      list.map(async (sub) => {
+        try {
+          await webpush.sendNotification(sub.subscription, json, {
+            urgency: 'high',
+            TTL: 86400,
+          });
+        } catch (err: unknown) {
+          const statusCode = (err as { statusCode?: number })?.statusCode;
+          if (statusCode === 404 || statusCode === 410) {
+            deadEndpoints.add(sub.endpoint);
+            if (BASEROW_ENABLED && TABLE_PUSH && sub.baserowId) {
+              void baserowFetch(`/api/database/rows/table/${TABLE_PUSH}/${sub.baserowId}/`, {
+                method: 'DELETE',
+              });
+            }
+          } else {
+            console.warn('[Push] sendNotification failed for', key, statusCode || err);
+          }
+        }
+      }),
+    );
+    if (deadEndpoints.size > 0) {
+      this.pushSubs.set(
+        key,
+        list.filter((s) => !deadEndpoints.has(s.endpoint)),
+      );
+    }
   }
 }
 

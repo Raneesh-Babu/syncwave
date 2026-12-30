@@ -348,11 +348,22 @@ export async function subscribeToWebPush(userToken: string): Promise<{ ok: boole
     const { publicKey } = (await keyRes.json()) as { publicKey?: string };
     if (!publicKey) return { ok: false, error: 'Missing VAPID key.' };
 
+    const appServerKey = urlBase64ToUint8Array(publicKey);
     let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options?.applicationServerKey) {
+      const existingBytes = new Uint8Array(sub.options.applicationServerKey);
+      const mismatch =
+        existingBytes.length !== appServerKey.length ||
+        existingBytes.some((b, i) => b !== appServerKey[i]);
+      if (mismatch) {
+        await sub.unsubscribe().catch(() => {});
+        sub = null;
+      }
+    }
     if (!sub) {
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(publicKey) as BufferSource,
+        applicationServerKey: appServerKey as BufferSource,
       });
     }
     const saveRes = await fetch('/api/push/subscribe', {

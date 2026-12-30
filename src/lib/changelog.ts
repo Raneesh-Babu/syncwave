@@ -7,6 +7,24 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.52',
+    date: '30/12/2026',
+    title: 'VAPID Key Mismatch Auto-Refresh & Clean Notification Settings',
+    items: [
+      'Removed custom Notification Thumbnail upload from Settings (uses SyncWave icon-192.png).',
+      'Auto-renews stale PushManager subscriptions when the server VAPID public key changes so closed-PWA notifications stay reliable.',
+    ],
+  },
+  {
+    version: 'v3.51',
+    date: '30/12/2026',
+    title: 'Restored Web Push Notifications in Settings',
+    items: [
+      'Restored background Web Push notifications (24h TTL, PNG icon/badge, and closed-PWA notificationclick routing).',
+      'Moved all notification controls (Push Notifications ON/OFF toggle & Notification Thumbnail) into a dedicated Notifications section inside Settings.',
+    ],
+  },
+  {
     version: 'v3.50',
     date: '30/12/2026',
     title: 'Settings Refresh App & Auto-Refresh Toggle',

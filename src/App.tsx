@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Lobby, type JoinSessionPayload } from './components/Lobby.tsx';
-import { getSavedSocialProfile } from './lib/socialClient.ts';
+import { getSavedSocialProfile, isPushPreferenceEnabled, subscribeToWebPush } from './lib/socialClient.ts';
 import { useTheme } from './lib/theme.ts';
 
 const WatchRoom = lazy(() => import('./components/WatchRoom.tsx'));
@@ -126,6 +126,17 @@ export function App() {
       }
     };
     document.addEventListener('visibilitychange', onVisUpdate);
+
+    // Ensure Web Push stays synced even if the app was launched straight into a room
+    const saved = getSavedSocialProfile();
+    if (
+      saved &&
+      isPushPreferenceEnabled() &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      void subscribeToWebPush(saved.userToken);
+    }
 
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);

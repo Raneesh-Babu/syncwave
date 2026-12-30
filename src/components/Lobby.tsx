@@ -63,8 +63,11 @@ import {
   generateAndBindRecoveryKey,
   getSavedRecoveryKey,
   getSavedSocialProfile,
+  isPushPreferenceEnabled,
   logoutSocialAccount,
   recoverAccountWithKey,
+  subscribeToWebPush,
+  unsubscribeFromWebPush,
   type DecryptedDm,
   type SocialProfile,
 } from '../lib/socialClient.ts';
@@ -221,6 +224,13 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [socialFeedback, setSocialFeedback] = useState<string | null>(null);
   const [showVersionHistory, setShowVersionHistory] = useState(false);
   const [isNewUpdateModal, setIsNewUpdateModal] = useState(false);
+  const [pushActive, setPushActive] = useState<boolean>(
+    () =>
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      isPushPreferenceEnabled(),
+  );
+  const [pushToggling, setPushToggling] = useState(false);
   const [autoRefreshLobby, setAutoRefreshLobby] = useState<boolean>(
     () => localStorage.getItem('syncwave:autoRefresh') !== 'false',
   );
@@ -332,6 +342,14 @@ export const Lobby: React.FC<LobbyProps> = ({
         }
       } catch {
         // ignore
+      }
+      if (
+        isPushPreferenceEnabled() &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        const pushRes = await subscribeToWebPush(socialProfile.userToken);
+        if (pushRes.ok) setPushActive(true);
       }
       void refreshSocialFriends();
     })();
@@ -2343,7 +2361,74 @@ export const Lobby: React.FC<LobbyProps> = ({
               </div>
             </div>
 
-            {/* Section 3: App & Privacy */}
+            {/* Section 3: Notifications (all notification settings live here) */}
+            <div className="space-y-2">
+              <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Notifications
+              </p>
+              <div className="syncwave-card rounded-3xl divide-y divide-white/10 overflow-hidden">
+                <div className="p-4 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/30 flex items-center justify-center text-[#00E5FF] shrink-0">
+                      <Bell className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-white">Push Notifications</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                        {typeof Notification !== 'undefined' && Notification.permission === 'denied'
+                          ? 'Blocked in browser settings'
+                          : !socialProfile
+                            ? 'Sign in with @username to enable'
+                            : pushActive
+                              ? 'Enabled — alerts arrive even when closed'
+                              : 'Off — alerts muted on this device'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={pushActive}
+                    disabled={!socialProfile || pushToggling}
+                    onClick={async () => {
+                      if (!socialProfile || pushToggling) return;
+                      setPushToggling(true);
+                      setSettingsAccountMsg(null);
+                      try {
+                        if (pushActive) {
+                          await unsubscribeFromWebPush(socialProfile.userToken);
+                          setPushActive(false);
+                          setSettingsAccountMsg('Push notifications turned off.');
+                        } else {
+                          const res = await subscribeToWebPush(socialProfile.userToken);
+                          if (res.ok) {
+                            setPushActive(true);
+                            setSettingsAccountMsg('Push notifications enabled!');
+                          } else {
+                            setSettingsAccountMsg(res.error || 'Could not enable push notifications.');
+                          }
+                        }
+                      } finally {
+                        setPushToggling(false);
+                      }
+                    }}
+                    className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-40 ${
+                      pushActive ? 'bg-emerald-500' : 'bg-slate-600'
+                    }`}
+                    title={pushActive ? 'Turn notifications off' : 'Turn notifications on'}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                        pushActive ? 'translate-x-5.5' : 'translate-x-0.5'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+              </div>
+            </div>
+
+            {/* Section 4: App & Privacy */}
             <div className="space-y-2">
               <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 App &amp; Privacy
