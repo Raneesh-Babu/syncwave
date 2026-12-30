@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Lobby, type JoinSessionPayload } from './components/Lobby.tsx';
-import { WatchRoom } from './components/WatchRoom.tsx';
 import { useTheme } from './lib/theme.ts';
+
+const WatchRoom = lazy(() => import('./components/WatchRoom.tsx'));
 
 function parseUrlInvite(): { roomId: string; secret: string } {
   const params = new URLSearchParams(window.location.search);
@@ -22,6 +23,10 @@ export function App() {
   sessionRef.current = session;
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
   const [swUpdateReady, setSwUpdateReady] = useState(false);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [session]);
 
   useEffect(() => {
     const handlePop = () => {
@@ -60,11 +65,14 @@ export function App() {
         try {
           const parsed = new URL(data.url, window.location.origin);
           const roomId = parsed.searchParams.get('room');
-          const key = parsed.searchParams.get('key') || undefined;
+          const key = parsed.hash.startsWith('#key=')
+            ? decodeURIComponent(parsed.hash.slice(5))
+            : parsed.searchParams.get('key') || undefined;
           if (roomId && sessionRef.current?.roomId === roomId) {
             return;
           }
           if (roomId) {
+            window.history.pushState({}, '', data.url);
             setSession({
               roomId,
               displayName: localStorage.getItem('syncwave:name') || 'Guest',
@@ -138,12 +146,20 @@ export function App() {
   return (
     <>
       {session ? (
-        <WatchRoom
-          roomId={session.roomId}
-          displayName={session.displayName}
-          secret={session.secret}
-          onLeave={handleLeaveRoom}
-        />
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#080C16] text-slate-300 flex items-center justify-center text-xs">
+              Loading room…
+            </div>
+          }
+        >
+          <WatchRoom
+            roomId={session.roomId}
+            displayName={session.displayName}
+            secret={session.secret}
+            onLeave={handleLeaveRoom}
+          />
+        </Suspense>
       ) : (
         <Lobby
           initialRoomId={initialInvite.roomId}

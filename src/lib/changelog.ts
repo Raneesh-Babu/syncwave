@@ -7,6 +7,111 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.37',
+    date: '30/12/2026',
+    title: 'Full-Stack Stability, Sync, WebRTC & Light Mode Fixes',
+    items: [
+      'Fixed waiting-room admission state binding, WS/stream error handlers, Baserow cleanup on delete/rename, and Friend Ping target field compatibility.',
+      'Fixed Lobby WS reconnect storm on display-name edits, ?chatWith open race, #key= push invite routing, and SW notification focus.',
+      'Fixed WatchRoom sync:ping clock base, P2P/voice ICE cleanup, desktop Chat-Only height, Audio Mode grid width, VideoStage YouTube/PiP cleanup, and Light Mode button text contrast.',
+    ],
+  },
+  {
+    version: 'v3.36',
+    date: '30/12/2026',
+    title: 'Auth Tab White Text Fix & Recovery Key Paste Button',
+    items: [
+      'Fixed active tab label text color to stay crisp white (#FFFFFF) on the cyan gradient capsule in WelcomeAuthModal.',
+      'Added a one-tap Paste button inside the Recovery Key input on Log In with Key.',
+    ],
+  },
+  {
+    version: 'v3.35',
+    date: '30/12/2026',
+    title: 'Fix Party Lobby & WatchRoom Window Scroll',
+    items: [
+      'Replaced Lobby Chat scrollIntoView() with inner container scrollTop so the outer window never jumps down on join.',
+      'Reset window scroll position when partyStarted transitions from Party Lobby to active Watch Party.',
+    ],
+  },
+  {
+    version: 'v3.34',
+    date: '30/12/2026',
+    title: 'Desktop WatchRoom Sticky Navbar & Scroll Reset',
+    items: [
+      'Reset window scroll position to top when entering or leaving a Watch Party so the top navbar is always visible on PC.',
+      'Pinned WatchRoom header with sticky top-0 on desktop.',
+    ],
+  },
+  {
+    version: 'v3.33',
+    date: '30/12/2026',
+    title: 'Light Mode Contrast & Modal Backdrop Fixes',
+    items: [
+      'Fixed contrast for text-amber-400 icons, received Watch Party reply/voice overlays (bg-black/25, bg-black/30), and text inside indigo sent bubbles in Light Mode.',
+      'Softened modal overlay backdrops (bg-black/75) in Light Mode for a cleaner frosted look.',
+    ],
+  },
+  {
+    version: 'v3.32',
+    date: '30/12/2026',
+    title: 'Welcome Auth Redesign & 60fps Micro-Interactions',
+    items: [
+      'Redesigned the Welcome Sign Up / Log In screen with pastel mesh backdrop, frosted glass cards, and tinted feature badges.',
+      'Added sliding capsule tab switcher, morphing field labels/icons, smooth 30-day notice collapse, and animated guest link.',
+    ],
+  },
+  {
+    version: 'v3.31',
+    date: '30/12/2026',
+    title: 'Smooth GPU-Composited UI Animations',
+    items: [
+      'Added smooth modal pop-in, tab transition, gentle floating logo, and button press animations.',
+      'Added subtle pulse ring indicators for online friends and incoming Ping alerts.',
+      'Respected prefers-reduced-motion for accessibility and kept all animations GPU-composited.',
+    ],
+  },
+  {
+    version: 'v3.30',
+    date: '30/12/2026',
+    title: 'Always Light Mode & 30-Day Inactivity Cleanup',
+    items: [
+      'Locked SyncWave to Light Mode across all screens and removed Appearance theme toggles.',
+      'Added automatic @username account removal after 30 days of inactivity with friend-list sync and throttled Baserow activity tracking.',
+      'Updated the Welcome Sign Up / Recovery Key screen for Light Mode and added the 30-day inactivity notice in Sign Up and Settings.',
+    ],
+  },
+  {
+    version: 'v3.29',
+    date: '30/12/2026',
+    title: 'Welcome Auth, Live Display Name Sync & Friend Ping',
+    items: [
+      'Removed the theme toggle icon from top nav bars (kept Appearance toggle in Settings).',
+      'Added an attractive Welcome Sign Up / Log In / Recovery Key onboarding flow for new users.',
+      'Synced display name changes live across friends lists and Baserow without refresh.',
+      'Added a Ping button on friend cards to send instant high-priority push and live chime alerts.',
+    ],
+  },
+  {
+    version: 'v3.28',
+    date: '30/12/2026',
+    title: 'HLS Unmount Cleanup & Lobby Tab Fetch Guard',
+    items: [
+      'Destroyed active Hls.js instances on VideoStage unmount to prevent lingering HLS workers/buffers.',
+      'Skipped unnecessary /api/rooms & /api/scheduled fetches when switching to Friends or Settings tabs.',
+    ],
+  },
+  {
+    version: 'v3.27',
+    date: '30/12/2026',
+    title: 'Render & Bundle Performance Fixes',
+    items: [
+      'Eliminated idle 2-second burnAfterMs and 250ms voice speaking re-renders in WatchRoom.',
+      'Memoized ChatPanel and gated 1-second mediaProgress updates to Audio Mode only.',
+      'Code-split WatchRoom and dynamically imported hls.js to shrink the initial Lobby JS bundle; paused background Lobby polling.',
+    ],
+  },
+  {
     version: 'v3.26',
     date: '30/12/2026',
     title: 'Keyboard Breathing Space & Global Update Banner',

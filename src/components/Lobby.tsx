@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Ban,
   Bell,
+  BellRing,
   Bookmark,
   Calendar,
   Check,
@@ -20,14 +21,12 @@ import {
   KeyRound,
   Lock,
   MessageSquare,
-  Moon,
   Plus,
   Search,
   Send,
   Settings,
   Shield,
   Sparkles,
-  Sun,
   Trash2,
   User,
   UserMinus,
@@ -70,6 +69,7 @@ import { compressImageToDataUrl } from '../lib/subtitleUtils.ts';
 import { playReceivePing } from '../lib/soundUtils.ts';
 import { useTheme } from '../lib/theme.ts';
 import { VersionHistoryModal } from './VersionHistoryModal.tsx';
+import { WelcomeAuthModal } from './WelcomeAuthModal.tsx';
 
 declare const __APP_BUILD_ID__: string;
 declare const __APP_BUILD_TIME__: string;
@@ -103,7 +103,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   onDismissNotice,
   onJoinRoom,
 }) => {
-  const [theme, toggleTheme] = useTheme();
+  useTheme();
   const [activeNav, setActiveNav] = useState<NavTab>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('tab') === 'friends' || params.get('chatWith') ? 'friends' : 'discover';
@@ -223,24 +223,50 @@ export const Lobby: React.FC<LobbyProps> = ({
   );
   const [unreadDmMap, setUnreadDmMap] = useState<Record<string, number>>({});
   const [incomingInvite, setIncomingInvite] = useState<RoomInvitePayload | null>(null);
+  const [incomingPing, setIncomingPing] = useState<{ fromUsername: string; fromDisplayName: string } | null>(null);
+  const [pingedCooldown, setPingedCooldown] = useState<Record<string, number>>({});
+  const [showWelcomeAuth, setShowWelcomeAuth] = useState<boolean>(
+    () =>
+      !getSavedSocialProfile() &&
+      !initialRoomId &&
+      !sessionStorage.getItem('syncwave:guestSkipped'),
+  );
+  const displayNameSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeDmFriend, setActiveDmFriend] = useState<FriendEntry | null>(null);
   const [dmMessages, setDmMessages] = useState<DecryptedDm[]>([]);
   const [dmInput, setDmInput] = useState('');
   const socialWsRef = React.useRef<WebSocket | null>(null);
+  const socialFriendsRef = React.useRef<FriendEntry[]>(socialFriends);
+  socialFriendsRef.current = socialFriends;
+  const socialProfileRef = React.useRef<SocialProfile | null>(socialProfile);
+  socialProfileRef.current = socialProfile;
+
+  useEffect(() => {
+    return () => {
+      if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+    };
+  }, []);
 
   const refreshSocialFriends = useCallback(async () => {
-    if (!socialProfile) return;
+    const profile = socialProfileRef.current;
+    if (!profile) return;
     try {
-      const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+      const res = await fetch(`/api/friends?userToken=${encodeURIComponent(profile.userToken)}`);
       if (res.ok) {
         const data = (await res.json()) as { friends?: FriendEntry[]; blocked?: string[] };
         if (data.friends) setSocialFriends(data.friends);
         if (data.blocked) setBlockedUsers(data.blocked);
+      } else if (res.status === 401) {
+        clearSocialAccountLocal();
+        setSocialProfile(null);
+        setRecoveryKey(null);
+        setSocialFriends([]);
+        setShowWelcomeAuth(true);
       }
     } catch {
       // ignore
     }
-  }, [socialProfile]);
+  }, [socialProfile?.userToken]);
 
   useEffect(() => {
     const clearBadge = () => {
@@ -270,12 +296,13 @@ export const Lobby: React.FC<LobbyProps> = ({
   }, [unreadDmMap, socialFriends, incomingInvite]);
 
   useEffect(() => {
-    if (!socialProfile) return;
+    const profile = socialProfileRef.current;
+    if (!profile) return;
 
     // Ensure Baserow / server has our saved profile & push subscription
     void (async () => {
       try {
-        const meRes = await fetch(`/api/users/me?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+        const meRes = await fetch(`/api/users/me?userToken=${encodeURIComponent(profile.userToken)}`);
         const meData = meRes.ok ? ((await meRes.json()) as { publicKeyJwk?: Record<string, unknown> }) : null;
         if (meRes.status === 404 || !meData?.publicKeyJwk?.x) {
           const { publicKeyJwk } = await getOrCreateIdentityKeyPair();
@@ -283,9 +310,9 @@ export const Lobby: React.FC<LobbyProps> = ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              username: socialProfile.username,
-              userToken: socialProfile.userToken,
-              displayName: socialProfile.displayName,
+              username: profile.username,
+              userToken: profile.userToken,
+              displayName: profile.displayName,
               publicKeyJwk,
             }),
           });
@@ -294,14 +321,14 @@ export const Lobby: React.FC<LobbyProps> = ({
         // ignore
       }
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const pushRes = await subscribeToWebPush(socialProfile.userToken);
+        const pushRes = await subscribeToWebPush(profile.userToken);
         if (pushRes.ok) setPushActive(true);
       }
       if (notifThumb) {
         void fetch('/api/users/notification-icon', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userToken: socialProfile.userToken, icon: notifThumb }),
+          body: JSON.stringify({ userToken: profile.userToken, icon: notifThumb }),
         });
       }
       void refreshSocialFriends();
@@ -315,8 +342,8 @@ export const Lobby: React.FC<LobbyProps> = ({
       ws.send(
         JSON.stringify({
           type: 'social:auth',
-          userToken: socialProfile.userToken,
-          username: socialProfile.username,
+          userToken: profile.userToken,
+          username: profile.username,
         }),
       );
     };
@@ -336,10 +363,16 @@ export const Lobby: React.FC<LobbyProps> = ({
         } else if (msg.type === 'room:invite') {
           setIncomingInvite(msg);
           playReceivePing();
+        } else if (msg.type === 'friend:ping') {
+          setIncomingPing({
+            fromUsername: msg.fromUsername,
+            fromDisplayName: msg.fromDisplayName,
+          });
+          playReceivePing();
         } else if (msg.type === 'dm:receive') {
-          const peerName = msg.fromUsername === socialProfile.username ? msg.toUsername : msg.fromUsername;
-          const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
-          let list = socialFriends;
+          const peerName = msg.fromUsername === profile.username ? msg.toUsername : msg.fromUsername;
+          const res = await fetch(`/api/friends?userToken=${encodeURIComponent(profile.userToken)}`);
+          let list = socialFriendsRef.current;
           if (res.ok) {
             const data = (await res.json()) as { friends?: FriendEntry[] };
             if (data.friends) {
@@ -349,12 +382,12 @@ export const Lobby: React.FC<LobbyProps> = ({
           }
           const friendObj = list.find((f) => f.username === peerName);
           if (friendObj) {
-            const decrypted = await decryptIncomingDirectMessage(socialProfile.username, friendObj, msg);
+            const decrypted = await decryptIncomingDirectMessage(profile.username, friendObj, msg);
             const updated = appendDmHistory(peerName, decrypted);
             setActiveDmFriend((cur) => {
               if (cur && cur.username === peerName) {
                 setDmMessages(updated);
-              } else if (msg.fromUsername !== socialProfile.username) {
+              } else if (msg.fromUsername !== profile.username) {
                 playReceivePing();
                 setUnreadDmMap((prev) => ({ ...prev, [peerName]: (prev[peerName] || 0) + 1 }));
               }
@@ -371,7 +404,7 @@ export const Lobby: React.FC<LobbyProps> = ({
       ws.close();
       socialWsRef.current = null;
     };
-  }, [socialProfile, refreshSocialFriends]);
+  }, [socialProfile?.userToken, socialProfile?.username, refreshSocialFriends]);
 
   const handleClaimUsername = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -521,16 +554,18 @@ export const Lobby: React.FC<LobbyProps> = ({
         setSocialFeedback(data.error || 'Could not open private chat.');
         return;
       }
-      socialWsRef.current?.send(
-        JSON.stringify({
-          type: 'room:invite',
-          toUsername: friend.username,
-          roomId: data.roomId,
-          roomName: data.roomName || `${friend.displayName} Private Chat`,
+      if (socialWsRef.current?.readyState === WebSocket.OPEN) {
+        socialWsRef.current.send(
+          JSON.stringify({
+            type: 'room:invite',
+            toUsername: friend.username,
+            roomId: data.roomId,
+            roomName: data.roomName || `${friend.displayName} Private Chat`,
           secret,
-          chatOnly: true,
-        }),
-      );
+            chatOnly: true,
+          }),
+        );
+      }
       onJoinRoom({
         roomId: data.roomId,
         displayName: displayName.trim() || socialProfile.displayName,
@@ -638,6 +673,62 @@ export const Lobby: React.FC<LobbyProps> = ({
   const saveDisplayName = (name: string) => {
     setDisplayName(name);
     localStorage.setItem('syncwave:name', name);
+    if (socialProfile) {
+      const updatedProfile = { ...socialProfile, displayName: name.trim() || socialProfile.displayName };
+      setSocialProfile(updatedProfile);
+      localStorage.setItem('syncwave:socialProfile', JSON.stringify(updatedProfile));
+      if (displayNameSyncTimerRef.current) clearTimeout(displayNameSyncTimerRef.current);
+      const trimmed = name.trim();
+      if (trimmed) {
+        displayNameSyncTimerRef.current = setTimeout(() => {
+          void fetch('/api/users/display-name', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              userToken: socialProfile.userToken,
+              displayName: trimmed,
+            }),
+          }).catch(() => {});
+        }, 600);
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (displayNameSyncTimerRef.current) clearTimeout(displayNameSyncTimerRef.current);
+    };
+  }, []);
+
+  const handlePingFriend = async (friend: FriendEntry) => {
+    if (!socialProfile) return;
+    const now = Date.now();
+    if ((pingedCooldown[friend.username] || 0) > now) return;
+    setPingedCooldown((prev) => ({ ...prev, [friend.username]: now + 5000 }));
+    setTimeout(() => {
+      setPingedCooldown((prev) => {
+        if (!prev[friend.username]) return prev;
+        const next = { ...prev };
+        delete next[friend.username];
+        return next;
+      });
+    }, 5000);
+    try {
+      const res = await fetch('/api/friends/ping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userToken: socialProfile.userToken,
+          toUsername: friend.username,
+        }),
+      });
+      if (res.ok) {
+        setSocialFeedback(`Pinged ${friend.displayName}!`);
+        setTimeout(() => setSocialFeedback(null), 2500);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   const recordRecentParty = (id: string, name: string) => {
@@ -668,10 +759,15 @@ export const Lobby: React.FC<LobbyProps> = ({
   }, []);
 
   useEffect(() => {
+    if (activeNav !== 'discover' && activeNav !== 'parties') return;
     fetchLobbyData();
-    const timer = setInterval(fetchLobbyData, 5000);
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchLobbyData();
+      }
+    }, 5000);
     return () => clearInterval(timer);
-  }, [fetchLobbyData]);
+  }, [fetchLobbyData, activeNav]);
 
   useEffect(() => {
     if (initialRoomId) {
@@ -938,15 +1034,6 @@ export const Lobby: React.FC<LobbyProps> = ({
             )}
             <button
               type="button"
-              onClick={toggleTheme}
-              className="p-2 rounded-full hover:bg-white/10 text-slate-300 transition-colors"
-              aria-label="Toggle light/dark theme"
-              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            >
-              {theme === 'dark' ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
-            </button>
-            <button
-              type="button"
               onClick={() => setShowSearch((v) => !v)}
               className="p-2 rounded-full hover:bg-white/10 text-slate-300 transition-colors"
               aria-label="Search parties"
@@ -1005,7 +1092,7 @@ export const Lobby: React.FC<LobbyProps> = ({
           </div>
         )}
         {activeNav === 'discover' && (
-          <>
+          <div className="space-y-6 animate-tab-enter">
             {/* Quick Rejoin Last Room Banner */}
             {lastRoom && (
               <div className="rounded-2xl bg-indigo-500/15 border border-indigo-400/35 px-4 py-3 flex items-center justify-between gap-3">
@@ -1355,11 +1442,11 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </div>
               )}
             </section>
-          </>
+          </div>
         )}
 
         {activeNav === 'parties' && (
-          <section className="space-y-5">
+          <section className="space-y-5 animate-tab-enter">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-white">My Parties &amp; History</h2>
               {recentParties.length > 0 && (
@@ -1482,7 +1569,7 @@ export const Lobby: React.FC<LobbyProps> = ({
         )}
 
         {activeNav === 'friends' && (
-          <section className="space-y-4">
+          <section className="space-y-4 animate-tab-enter">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
                 <h2 className="text-lg font-bold text-white">Watch Friends</h2>
@@ -1749,7 +1836,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                               {friend.displayName[0]?.toUpperCase() || friend.username[0]?.toUpperCase()}
                               <span
                                 className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#0A0F1C] ${
-                                  friend.online ? 'bg-emerald-400' : 'bg-slate-500'
+                                  friend.online ? 'bg-emerald-400 animate-ping-ring' : 'bg-slate-500'
                                 }`}
                               />
                             </div>
@@ -1763,6 +1850,15 @@ export const Lobby: React.FC<LobbyProps> = ({
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => void handlePingFriend(friend)}
+                              disabled={(pingedCooldown[friend.username] || 0) > Date.now()}
+                              className="p-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 disabled:opacity-40 transition-colors"
+                              title={`Ping ${friend.displayName}`}
+                            >
+                              <BellRing className="w-3.5 h-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => void handleOpenFriendPrivateChat(friend)}
@@ -1833,7 +1929,7 @@ export const Lobby: React.FC<LobbyProps> = ({
         )}
 
         {activeNav === 'settings' && (
-          <section className="space-y-4">
+          <section className="space-y-4 animate-tab-enter">
             <h2 className="text-lg font-bold text-white">Profile &amp; Security Settings</h2>
             <div className="syncwave-card rounded-2xl p-5 space-y-4">
               <div>
@@ -1905,6 +2001,11 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </form>
                 {usernameError && <p className="text-rose-400">{usernameError}</p>}
                 {settingsAccountMsg && <p className="text-emerald-300">{settingsAccountMsg}</p>}
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  {socialProfile
+                    ? 'Active today • Accounts with no activity for 30 days are automatically deleted and their @username is released.'
+                    : 'Inactivity policy: Registered @username accounts inactive for 30 days are automatically deleted.'}
+                </p>
                 {socialProfile ? (
                   <>
                     {/* High-Security Recovery Key (Masked + View + Copy) */}
@@ -2011,6 +2112,8 @@ export const Lobby: React.FC<LobbyProps> = ({
                         } else {
                           setSocialProfile(res.profile);
                           setRecoveryKey(res.recoveryKey);
+                          setDisplayName(res.profile.displayName);
+                          localStorage.setItem('syncwave:name', res.profile.displayName);
                           setRecoverUsernameInput('');
                           setRecoverKeyInput('');
                           setSettingsAccountMsg(`Recovered @${res.profile.username}!`);
@@ -2151,23 +2254,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                 )}
               </div>
 
-              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
-                <div>
-                  <p className="font-semibold text-white">Appearance</p>
-                  <p className="text-slate-400 mt-0.5">
-                    Currently using {theme === 'dark' ? 'Dark Mode' : 'Light Mode'}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white inline-flex items-center gap-1.5 shrink-0"
-                >
-                  {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                  {theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
-                </button>
-              </div>
-
               <div
                 onTouchStart={() => {
                   versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
@@ -2254,7 +2340,7 @@ export const Lobby: React.FC<LobbyProps> = ({
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateParty}
-            className="w-full max-w-md syncwave-card rounded-2xl p-6 space-y-4 shadow-2xl"
+            className="w-full max-w-md syncwave-card rounded-2xl p-6 space-y-4 shadow-2xl animate-modal-pop"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -2487,7 +2573,7 @@ export const Lobby: React.FC<LobbyProps> = ({
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateSchedule}
-            className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 shadow-2xl"
+            className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 shadow-2xl animate-modal-pop"
           >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white">Schedule Watch Party</h3>
@@ -2634,7 +2720,7 @@ export const Lobby: React.FC<LobbyProps> = ({
 
       {/* Incoming Friend Room Invite Toast */}
       {incomingInvite && (
-        <div className="fixed top-4 right-4 z-50 w-80 syncwave-card rounded-2xl p-4 border border-[#00E5FF]/40 shadow-2xl space-y-2.5">
+        <div className="fixed top-4 right-4 z-50 w-80 syncwave-card rounded-2xl p-4 border border-[#00E5FF]/40 shadow-2xl space-y-2.5 animate-modal-pop">
           <div className="flex items-start justify-between gap-2">
             <div>
               <p className="text-xs font-bold text-[#00E5FF]">Direct Room Invite</p>
@@ -2677,6 +2763,77 @@ export const Lobby: React.FC<LobbyProps> = ({
             </button>
           </div>
         </div>
+      )}
+      {incomingPing && (
+        <div className="fixed top-16 right-4 z-50 w-80 syncwave-card rounded-2xl p-4 border border-amber-400/50 shadow-2xl space-y-3 animate-fade-in">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0 animate-ping-ring">
+                <BellRing className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">
+                  Friend Ping
+                </p>
+                <p className="text-sm font-bold text-white">
+                  {incomingPing.fromDisplayName} pinged you!
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIncomingPing(null)}
+              className="text-slate-400 hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const targetUsername = incomingPing.fromUsername;
+                setIncomingPing(null);
+                const friendObj = socialFriends.find((f) => f.username === targetUsername);
+                if (friendObj) {
+                  void handleOpenFriendPrivateChat(friendObj);
+                } else {
+                  setActiveNav('friends');
+                }
+              }}
+              className="flex-1 py-2 rounded-xl syncwave-cyan-btn text-xs font-semibold"
+            >
+              Open Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => setIncomingPing(null)}
+              className="px-3 py-2 rounded-xl bg-white/5 text-xs text-slate-300"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+      {showWelcomeAuth && (
+        <WelcomeAuthModal
+          initialDisplayName={displayName}
+          onAuthenticated={(profile, key) => {
+            setSocialProfile(profile);
+            setRecoveryKey(key);
+            setDisplayName(profile.displayName);
+            localStorage.setItem('syncwave:name', profile.displayName);
+            setShowWelcomeAuth(false);
+            void refreshSocialFriends();
+          }}
+          onContinueAsGuest={(guestName) => {
+            if (guestName && guestName !== 'Guest') {
+              saveDisplayName(guestName);
+            }
+            sessionStorage.setItem('syncwave:guestSkipped', '1');
+            setShowWelcomeAuth(false);
+          }}
+        />
       )}
       {showVersionHistory && (
         <VersionHistoryModal

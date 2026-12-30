@@ -3,35 +3,29 @@ import { useEffect, useState } from 'react';
 export type ThemeMode = 'dark' | 'light';
 
 export function getStoredTheme(): ThemeMode {
-  if (typeof window === 'undefined') return 'dark';
-  return localStorage.getItem('syncwave:theme') === 'light' ? 'light' : 'dark';
+  return 'light';
 }
 
-export function applyTheme(mode: ThemeMode): void {
+export function applyTheme(_mode: ThemeMode = 'light'): void {
   const root = document.documentElement;
-  if (mode === 'light') {
-    root.classList.add('light');
-    root.classList.remove('dark');
-  } else {
-    root.classList.add('dark');
-    root.classList.remove('light');
-  }
+  root.classList.add('light');
+  root.classList.remove('dark');
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) {
-    meta.setAttribute('content', mode === 'light' ? '#F4F7FB' : '#080C16');
+    meta.setAttribute('content', '#F4F7FB');
   }
-  localStorage.setItem('syncwave:theme', mode);
+  localStorage.setItem('syncwave:theme', 'light');
 }
 
 export function useTheme(): [ThemeMode, () => void] {
-  const [theme, setTheme] = useState<ThemeMode>(getStoredTheme);
+  const [theme] = useState<ThemeMode>('light');
 
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    applyTheme('light');
+  }, []);
 
   const toggleTheme = () => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
+    applyTheme('light');
   };
 
   return [theme, toggleTheme];

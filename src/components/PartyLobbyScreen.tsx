@@ -66,12 +66,16 @@ export const PartyLobbyScreen: React.FC<PartyLobbyScreenProps> = ({
   const [draft, setDraft] = useState('');
   const [copiedCodeOnly, setCopiedCodeOnly] = useState(false);
   const lobbyInputRef = useRef<HTMLInputElement | null>(null);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const chatContainerRef = useRef<HTMLDivElement | null>(null);
 
   const handleCopyCodeOnly = async () => {
-    await navigator.clipboard.writeText(roomId);
-    setCopiedCodeOnly(true);
-    setTimeout(() => setCopiedCodeOnly(false), 1800);
+    try {
+      await navigator.clipboard.writeText(roomId);
+      setCopiedCodeOnly(true);
+      setTimeout(() => setCopiedCodeOnly(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
   };
 
   const me = participants.find((p) => p.id === myId);
@@ -80,7 +84,10 @@ export const PartyLobbyScreen: React.FC<PartyLobbyScreenProps> = ({
   const maxLabel = settings.maxViewers ? `/${settings.maxViewers}` : '';
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = chatContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [messages.length]);
 
   const handleChatSubmit = (e: React.FormEvent) => {
@@ -287,7 +294,7 @@ export const PartyLobbyScreen: React.FC<PartyLobbyScreenProps> = ({
             <span className="text-[10px] text-emerald-400">Encrypted</span>
           </div>
 
-          <div className="max-h-48 overflow-y-auto space-y-2 text-xs pr-1">
+          <div ref={chatContainerRef} className="max-h-48 overflow-y-auto space-y-2 text-xs pr-1">
             {messages.map((m) => (
               <div key={m.id}>
                 {m.kind === 'system' ? (
@@ -300,7 +307,6 @@ export const PartyLobbyScreen: React.FC<PartyLobbyScreenProps> = ({
                 )}
               </div>
             ))}
-            <div ref={chatEndRef} />
           </div>
 
           <form onSubmit={handleChatSubmit} className="flex gap-2">

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import {
   AlertCircle,
   Captions,
@@ -428,6 +428,19 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (ytPlayerRef.current) {
+        try {
+          ytPlayerRef.current.destroy();
+        } catch {
+          // ignore
+        }
+        ytPlayerRef.current = null;
+      }
+    };
+  }, []);
+
   // 1. Setup YouTube Player when sourceType === 'youtube'
   useEffect(() => {
     if (playbackState.sourceType !== 'youtube') {
@@ -607,34 +620,48 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     if (playbackState.sourceType === 'hls') {
       video.pause();
       video.srcObject = null;
-      if (Hls.isSupported()) {
-        const hls = new Hls({
-          enableWorker: true,
-          maxBufferLength: 30,
-          maxMaxBufferLength: 60,
-          startLevel: -1,
-        });
-        hls.loadSource(playbackState.sourceUrl);
-        hls.attachMedia(video);
-        hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
-          const levels = (data.levels || []).map((lvl, idx) => ({
-            index: idx,
-            label: lvl.height ? `${lvl.height}p` : `${Math.round((lvl.bitrate || 0) / 1000)}k`,
-          }));
-          setHlsLevels(levels);
-        });
-        hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (data.fatal) {
-            setMediaError('Failed to load HLS stream. Check URL or CORS headers.');
+      let hlsCancelled = false;
+      void import('hls.js')
+        .then(({ default: HlsLib }) => {
+          if (hlsCancelled) return;
+          if (HlsLib.isSupported()) {
+            const hls = new HlsLib({
+              enableWorker: true,
+              maxBufferLength: 30,
+              maxMaxBufferLength: 60,
+              startLevel: -1,
+            });
+            hls.loadSource(playbackState.sourceUrl);
+            hls.attachMedia(video);
+            hls.on(HlsLib.Events.MANIFEST_PARSED, (_evt, data) => {
+              const levels = (data.levels || []).map((lvl, idx) => ({
+                index: idx,
+                label: lvl.height ? `${lvl.height}p` : `${Math.round((lvl.bitrate || 0) / 1000)}k`,
+              }));
+              setHlsLevels(levels);
+            });
+            hls.on(HlsLib.Events.ERROR, (_evt, data) => {
+              if (data.fatal) {
+                setMediaError('Failed to load HLS stream. Check URL or CORS headers.');
+              }
+            });
+            hlsRef.current = hls;
+          } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+            video.src = playbackState.sourceUrl;
+          } else {
+            setMediaError('HLS playback is not supported in this browser.');
           }
+        })
+        .catch(() => {
+          if (!hlsCancelled) setMediaError('Could not load HLS player.');
         });
-        hlsRef.current = hls;
-      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-        video.src = playbackState.sourceUrl;
-      } else {
-        setMediaError('HLS playback is not supported in this browser.');
-      }
-      return;
+      return () => {
+        hlsCancelled = true;
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+      };
     }
 
     if (playbackState.sourceType === 'url') {
@@ -890,9 +917,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           else ytPlayerRef.current.mute?.();
         }
       } else if (e.key.toLowerCase() === 'p') {
-        handleTogglePip();
+        togglePipRef.current();
       } else if (e.key.toLowerCase() === 'f') {
-        handleToggleFullscreen();
+        toggleFullscreenRef.current();
       }
     };
 
@@ -969,6 +996,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   const docPipWindowRef = useRef<Window | null>(null);
   const stagePlaceholderRef = useRef<HTMLDivElement | null>(null);
+  const togglePipRef = useRef<() => void>(() => {});
+  const toggleFullscreenRef = useRef<() => void>(() => {});
 
   const handleTogglePip = async () => {
     // 1. If a Document PiP OS window is open, close it and restore stage
@@ -1069,6 +1098,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     }
   };
 
+  togglePipRef.current = () => {
+    void handleTogglePip();
+  };
+  toggleFullscreenRef.current = () => {
+    void handleToggleFullscreen();
+  };
+
   const canUsePip =
     playbackState.sourceType !== 'none' &&
     !(playbackState.sourceType === 'gdrive' && gdriveFallbackPreview) &&
@@ -1146,15 +1182,20 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   useEffect(() => {
     if (!isInAppMiniPip || !pipPos || typeof window === 'undefined') return;
-    const w = pipSize === 'sm' ? 176 : pipSize === 'lg' ? 320 : 256;
-    const h = Math.round((w * 9) / 16);
-    setPipPos((prev) => {
-      if (!prev) return prev;
-      const clampedX = Math.max(8, Math.min(window.innerWidth - w - 8, prev.x));
-      const clampedY = Math.max(8, Math.min(window.innerHeight - h - 8, prev.y));
-      if (clampedX === prev.x && clampedY === prev.y) return prev;
-      return { x: clampedX, y: clampedY };
-    });
+    const clampPip = () => {
+      const w = pipSize === 'sm' ? 176 : pipSize === 'lg' ? 320 : 256;
+      const h = Math.round((w * 9) / 16);
+      setPipPos((prev) => {
+        if (!prev) return prev;
+        const clampedX = Math.max(8, Math.min(window.innerWidth - w - 8, prev.x));
+        const clampedY = Math.max(8, Math.min(window.innerHeight - h - 8, prev.y));
+        if (clampedX === prev.x && clampedY === prev.y) return prev;
+        return { x: clampedX, y: clampedY };
+      });
+    };
+    clampPip();
+    window.addEventListener('resize', clampPip);
+    return () => window.removeEventListener('resize', clampPip);
   }, [pipSize, isInAppMiniPip]);
 
   const pipWidthClass =

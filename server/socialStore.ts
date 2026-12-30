@@ -108,6 +108,7 @@ class SocialStore {
   private offlineDms = new Map<string, StoredOfflineDm[]>(); // key: toUsername
   private pushSubs = new Map<string, StoredPushSub[]>(); // key: username
   private onlineCounts = new Map<string, number>();
+  private lastBaserowTouch = new Map<string, number>();
   private blockedUsers = new Map<string, Set<string>>(); // key: blocker -> Set<blocked>
   private blockedBaserowIds = new Map<string, number>(); // key: "blocker:blocked" -> row id
 
@@ -136,7 +137,7 @@ class SocialStore {
         userToken,
         displayName: typeof row.display_name === 'string' && row.display_name ? row.display_name : username,
         publicKeyJwk,
-        lastSeen: Number(row.last_seen) || Date.now(),
+        lastSeen: Number(row.last_seen) || Number(row.created_at) || Date.now(),
         createdAt: Number(row.created_at) || Date.now(),
       };
       this.usersByUsername.set(username, user);
@@ -241,7 +242,18 @@ class SocialStore {
     const key = username.toLowerCase();
     this.onlineCounts.set(key, (this.onlineCounts.get(key) || 0) + 1);
     const user = this.usersByUsername.get(key);
-    if (user) user.lastSeen = Date.now();
+    if (user) {
+      const now = Date.now();
+      user.lastSeen = now;
+      const lastTouch = this.lastBaserowTouch.get(key) || 0;
+      if (BASEROW_ENABLED && user.baserowId && now - lastTouch > 6 * 3600_000) {
+        this.lastBaserowTouch.set(key, now);
+        void baserowFetch(
+          `/api/database/rows/table/${TABLE_USERS}/${user.baserowId}/?user_field_names=true`,
+          { method: 'PATCH', body: JSON.stringify({ last_seen: now }) },
+        );
+      }
+    }
   }
 
   markOffline(username: string): boolean {
@@ -271,6 +283,9 @@ class SocialStore {
     displayName: string;
     publicKeyJwk: PublicKeyJwk;
   }): Promise<{ ok: true; user: StoredUser } | { ok: false; status: number; error: string }> {
+    if (typeof params.username !== 'string' || typeof params.userToken !== 'string') {
+      return { ok: false, status: 400, error: 'Invalid username or user token.' };
+    }
     const cleanUsername = params.username.toLowerCase().trim();
     if (!/^[a-z0-9_]{3,20}$/.test(cleanUsername)) {
       return {
@@ -321,8 +336,40 @@ class SocialStore {
         const oldSubs = this.pushSubs.get(oldUsername);
         if (oldSubs) {
           this.pushSubs.delete(oldUsername);
-          for (const s of oldSubs) s.username = cleanUsername;
+          for (const s of oldSubs) {
+            s.username = cleanUsername;
+            if (BASEROW_ENABLED && TABLE_PUSH && s.baserowId) {
+              void baserowFetch(
+                `/api/database/rows/table/${TABLE_PUSH}/${s.baserowId}/?user_field_names=true`,
+                { method: 'PATCH', body: JSON.stringify({ username: cleanUsername }) },
+              );
+            }
+          }
           this.pushSubs.set(cleanUsername, oldSubs);
+        }
+
+        const oldDms = this.offlineDms.get(oldUsername);
+        if (oldDms) {
+          this.offlineDms.delete(oldUsername);
+          this.offlineDms.set(cleanUsername, oldDms);
+        }
+
+        const oldBlocked = this.blockedUsers.get(oldUsername);
+        if (oldBlocked) {
+          this.blockedUsers.delete(oldUsername);
+          this.blockedUsers.set(cleanUsername, oldBlocked);
+        }
+
+        const oldCount = this.onlineCounts.get(oldUsername);
+        if (oldCount) {
+          this.onlineCounts.delete(oldUsername);
+          this.onlineCounts.set(cleanUsername, oldCount);
+        }
+
+        const oldTouch = this.lastBaserowTouch.get(oldUsername);
+        if (oldTouch) {
+          this.lastBaserowTouch.delete(oldUsername);
+          this.lastBaserowTouch.set(cleanUsername, oldTouch);
         }
       }
       if (BASEROW_ENABLED && existingByToken.baserowId) {
@@ -569,6 +616,23 @@ class SocialStore {
     return true;
   }
 
+  async updateDisplayName(userToken: string, displayName: string): Promise<StoredUser | null> {
+    const user = this.usersByToken.get(userToken);
+    if (!user) return null;
+    const clean = displayName.trim().slice(0, 32) || user.username;
+    user.displayName = clean;
+    if (BASEROW_ENABLED && user.baserowId) {
+      await baserowFetch(
+        `/api/database/rows/table/${TABLE_USERS}/${user.baserowId}/?user_field_names=true`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ display_name: clean }),
+        },
+      );
+    }
+    return user;
+  }
+
   async recoverAccount(params: {
     username: string;
     userToken: string;
@@ -628,8 +692,25 @@ class SocialStore {
     this.usersByToken.delete(userToken);
     this.usersByUsername.delete(uname);
     this.onlineCounts.delete(uname);
+    const queuedDms = this.offlineDms.get(uname) ?? [];
     this.offlineDms.delete(uname);
+    for (const dm of queuedDms) {
+      if (BASEROW_ENABLED && TABLE_MESSAGES && dm.baserowId) {
+        void baserowFetch(`/api/database/rows/table/${TABLE_MESSAGES}/${dm.baserowId}/`, { method: 'DELETE' });
+      }
+    }
     this.blockedUsers.delete(uname);
+    for (const set of this.blockedUsers.values()) {
+      set.delete(uname);
+    }
+    for (const [bKey, bRowId] of Array.from(this.blockedBaserowIds.entries())) {
+      if (bKey.startsWith(`${uname}:`) || bKey.endsWith(`:${uname}`)) {
+        this.blockedBaserowIds.delete(bKey);
+        if (BASEROW_ENABLED && TABLE_FRIENDS && bRowId) {
+          void baserowFetch(`/api/database/rows/table/${TABLE_FRIENDS}/${bRowId}/`, { method: 'DELETE' });
+        }
+      }
+    }
 
     const subs = this.pushSubs.get(uname) ?? [];
     this.pushSubs.delete(uname);
@@ -650,7 +731,40 @@ class SocialStore {
     if (BASEROW_ENABLED && user.baserowId) {
       void baserowFetch(`/api/database/rows/table/${TABLE_USERS}/${user.baserowId}/`, { method: 'DELETE' });
     }
+    this.lastBaserowTouch.delete(uname);
     return uname;
+  }
+
+  async purgeInactiveUsers(
+    maxInactivityMs = 30 * 24 * 60 * 60 * 1000,
+  ): Promise<Array<{ username: string; friendUsernames: string[] }>> {
+    const now = Date.now();
+    const staleTokens: string[] = [];
+    for (const user of this.usersByUsername.values()) {
+      if (this.isOnline(user.username)) continue;
+      const lastActivity = user.lastSeen || user.createdAt || 0;
+      if (lastActivity > 0 && now - lastActivity > maxInactivityMs) {
+        staleTokens.push(user.userToken);
+      }
+    }
+    const purged: Array<{ username: string; friendUsernames: string[] }> = [];
+    for (const token of staleTokens) {
+      const user = this.usersByToken.get(token);
+      if (!user) continue;
+      const friendUsernames = this.friendships
+        .filter((f) => f.userA === user.username || f.userB === user.username)
+        .map((f) => (f.userA === user.username ? f.userB : f.userA));
+      const deletedName = await this.deleteAccount(token);
+      if (deletedName) {
+        purged.push({ username: deletedName, friendUsernames });
+      }
+    }
+    if (purged.length > 0) {
+      console.log(
+        `[SocialStore] Purged ${purged.length} inactive account(s) (>30d): ${purged.map((p) => `@${p.username}`).join(', ')}`,
+      );
+    }
+    return purged;
   }
 
   areFriends(usernameA: string, usernameB: string): boolean {
@@ -797,7 +911,7 @@ class SocialStore {
         }
       }),
     );
-    if (deadEndpoints.size > 0) {
+    if (deadEndpoints.size > 0 && this.usersByUsername.has(key) && this.pushSubs.has(key)) {
       this.pushSubs.set(
         key,
         list.filter((s) => !deadEndpoints.has(s.endpoint)),

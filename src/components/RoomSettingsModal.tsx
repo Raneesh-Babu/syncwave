@@ -96,8 +96,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   onEndParty,
   onClose,
   onLeave,
-  theme,
-  onToggleTheme,
   friends = [],
   invitedFriends,
   onInviteFriend,
@@ -384,21 +382,6 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
             Party Permissions &amp; Settings
           </h3>
           <div className="syncwave-card rounded-2xl p-4 space-y-3.5">
-            {onToggleTheme && (
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-medium text-white">Appearance</p>
-                  <p className="text-[11px] text-slate-400">
-                    {theme === 'light' ? 'Light Mode' : 'Dark Mode'}
-                  </p>
-                </div>
-                <ToggleSwitch
-                  checked={theme === 'light'}
-                  onChange={() => onToggleTheme()}
-                />
-              </div>
-            )}
-
             {onToggleAudioMode && (
               <div className="flex items-center justify-between gap-3">
                 <div>

@@ -13,7 +13,6 @@ import {
   Mic,
   MicOff,
   MonitorPlay,
-  Moon,
   Pause,
   PhoneCall,
   PhoneOff,
@@ -28,7 +27,6 @@ import {
   SkipBack,
   SkipForward,
   Sliders,
-  Sun,
   Video,
   Volume2,
   X,
@@ -122,6 +120,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   myIdRef.current = myId;
   const [hostId, setHostId] = useState('');
   const [partyStarted, setPartyStarted] = useState(false);
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [partyStarted]);
   const [settings, setSettings] = useState<RoomSettingsPayload>({
     hostOnlyControls: false,
     roomLocked: false,
@@ -166,6 +168,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [voiceJoined, setVoiceJoined] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [privateVoiceMode, setPrivateVoiceMode] = useState(false);
+  const privateVoiceModeRef = useRef(privateVoiceMode);
+  privateVoiceModeRef.current = privateVoiceMode;
   const [voiceStatus, setVoiceStatus] = useState<'off' | 'connecting' | 'connected' | 'blocked'>('off');
   const [speakingPeerIds, setSpeakingPeerIds] = useState<Set<string>>(() => new Set());
   const [typingPeers, setTypingPeers] = useState<
@@ -179,6 +183,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   >([]);
   const [swapPeerId, setSwapPeerId] = useState<string>('');
   const [audioMode, setAudioMode] = useState(false);
+  const audioModeRef = useRef(false);
+  audioModeRef.current = audioMode;
   const [mediaProgress, setMediaProgress] = useState<{ cur: number; dur: number }>({ cur: 0, dur: 0 });
   const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
   const [shuffleMode, setShuffleMode] = useState(false);
@@ -241,6 +247,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
   // Lock mobile viewport to visualViewport so Android/iOS soft keyboard never scrolls video off-screen
   useEffect(() => {
+    const baseHeight = window.innerHeight;
+    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     const updateViewport = () => {
       if (window.innerWidth >= 1280) {
         setViewportStyle(undefined);
@@ -249,7 +257,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       }
       const vv = window.visualViewport;
       if (vv) {
-        setIsKeyboardOpen(vv.height < window.screen.height * 0.72);
+        setIsKeyboardOpen(isCoarsePointer && vv.height < baseHeight * 0.78);
         setViewportStyle({
           position: 'fixed',
           top: `${vv.offsetTop}px`,
@@ -390,7 +398,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         }
         audio.srcObject = stream;
         audio.muted = false;
-        void applyPrivateAudioRouting(audio, privateVoiceMode);
+        void applyPrivateAudioRouting(audio, privateVoiceModeRef.current);
         audio.play().catch(() => {
           setVoiceStatus('blocked');
           const unlockOnTap = () => {
@@ -669,6 +677,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 if (!activeVoiceIds.has(pid)) {
                   pc.close();
                   voicePeersRef.current.delete(pid);
+                  voicePendingIceRef.current.delete(pid);
                   const audio = voiceAudioElsRef.current.get(pid);
                   if (audio) {
                     audio.srcObject = null;
@@ -1040,7 +1049,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     const burnMs = settings.burnAfterMs;
     const timer = setInterval(() => {
       const cutoff = Date.now() - burnMs;
-      setMessages((prev) => prev.filter((m) => m.timestamp >= cutoff));
+      setMessages((prev) => {
+        if (!prev.some((m) => m.timestamp < cutoff)) return prev;
+        return prev.filter((m) => m.timestamp >= cutoff);
+      });
     }, 2000);
     return () => clearInterval(timer);
   }, [settings.burnAfterMs]);
@@ -1099,6 +1111,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         pc.close();
         p2pPeersRef.current.delete(pid);
         p2pChannelsRef.current.delete(pid);
+        p2pPendingIceRef.current.delete(pid);
       }
     }
 
@@ -1157,6 +1170,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       }
       p2pPeersRef.current.clear();
       p2pChannelsRef.current.clear();
+      p2pPendingIceRef.current.clear();
+      p2pChannelsRef.current.clear();
       for (const t of typingTimersRef.current.values()) {
         clearTimeout(t);
       }
@@ -1173,7 +1188,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       if (!visible) return;
       for (let i = 0; i < 3; i++) {
         setTimeout(() => {
-          sendWs({ type: 'sync:ping', t0: performance.now() });
+          sendWs({ type: 'sync:ping', t0: Date.now() });
         }, i * 120);
       }
       const st = playbackStateRef.current;
@@ -1220,14 +1235,17 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
     const timer = setInterval(() => {
       if (voiceMuted) {
-        setSpeakingPeerIds(new Set());
+        setSpeakingPeerIds((prev) => (prev.size === 0 ? prev : new Set()));
         return;
       }
       analyser.getByteFrequencyData(data);
       let sum = 0;
       for (let i = 0; i < data.length; i++) sum += data[i];
-      const avg = sum / data.length;
-      setSpeakingPeerIds(avg > 18 ? new Set([myId]) : new Set());
+      const isSpeaking = sum / data.length > 18;
+      setSpeakingPeerIds((prev) => {
+        if (prev.has(myId) === isSpeaking) return prev;
+        return isSpeaking ? new Set([myId]) : new Set();
+      });
     }, 250);
 
     return () => {
@@ -1720,8 +1738,9 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   }, []);
 
   const handleProgressUpdate = useCallback((cur: number, dur: number) => {
+    if (!audioModeRef.current) return;
     setMediaProgress((prev) =>
-      Math.abs(prev.cur - cur) < 0.4 && Math.abs(prev.dur - dur) < 0.5 ? prev : { cur, dur },
+      Math.abs(prev.cur - cur) < 0.8 && Math.abs(prev.dur - dur) < 0.8 ? prev : { cur, dur },
     );
   }, []);
 
@@ -1812,7 +1831,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     >
       {/* Top Bar */}
       <header
-        className={`shrink-0 z-40 px-3 sm:px-4 lg:px-6 py-2 sm:py-3 ${
+        className={`sticky top-0 shrink-0 z-40 px-3 sm:px-4 lg:px-6 py-2 sm:py-3 ${
           settings.roomMode === 'chat' && theme === 'light'
             ? 'bg-white border-b border-slate-200'
             : 'bg-[#080C16]/95 backdrop-blur-xl border-b border-white/[0.06]'
@@ -2014,14 +2033,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                   title={audioMode ? 'Exit Audio Mode' : 'Background Audio Mode'}
                 >
                   <Headphones className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300"
-                  title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-                >
-                  {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
                 </button>
                 <button
                   type="button"
@@ -2295,12 +2306,13 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         }`}
         style={
           settings.roomMode !== 'chat' &&
+          !audioMode &&
           viewMode === 'custom' &&
           typeof window !== 'undefined' &&
           window.innerWidth >= 1280
             ? {
                 display: 'grid',
-                gridTemplateColumns: `${customVideoPct}% ${100 - customVideoPct}%`,
+                gridTemplateColumns: `minmax(0, ${customVideoPct}fr) minmax(0, ${100 - customVideoPct}fr)`,
               }
             : undefined
         }
@@ -2538,12 +2550,14 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           <div
             className={`w-full flex-1 min-h-0 ${
               settings.roomMode === 'chat'
-                ? 'max-w-3xl mx-auto'
-                : viewMode === 'cinema'
-                  ? 'xl:h-[420px]'
-                  : viewMode === 'split'
-                    ? 'xl:col-span-4 xl:h-[calc(100vh-120px)]'
-                    : 'xl:h-[calc(100vh-120px)]'
+                ? 'max-w-3xl mx-auto xl:h-[calc(100dvh-88px)]'
+                : audioMode
+                  ? 'xl:col-span-12 xl:h-[calc(100vh-120px)]'
+                  : viewMode === 'cinema'
+                    ? 'xl:h-[420px]'
+                    : viewMode === 'split'
+                      ? 'xl:col-span-4 xl:h-[calc(100vh-120px)]'
+                      : 'xl:h-[calc(100vh-120px)]'
             }`}
           >
             <ChatPanel
@@ -2735,3 +2749,5 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     </div>
   );
 };
+
+export default WatchRoom;

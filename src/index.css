@@ -59,6 +59,11 @@ html.light .syncwave-hero-border {
   background: linear-gradient(90deg, #00E5FF 0%, #14F1FF 100%);
   color: #04101A;
   box-shadow: 0 4px 20px rgba(0, 229, 255, 0.28);
+  transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+}
+
+.syncwave-cyan-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 html.light .syncwave-cyan-btn {
@@ -75,6 +80,11 @@ html.light .syncwave-cyan-btn {
   background: linear-gradient(90deg, #7C3AED 0%, #06B6D4 100%);
   color: #FFFFFF !important;
   box-shadow: 0 4px 22px rgba(124, 58, 237, 0.3);
+  transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease;
+}
+
+.syncwave-gradient-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .syncwave-gradient-btn:hover:not(:disabled) {
@@ -114,8 +124,12 @@ html.light .to-\[\#101625\] {
   --tw-gradient-to: #FFFFFF !important;
 }
 
-html.light .text-white:not(.syncwave-cyan-btn):not(.syncwave-gradient-btn):not(.bg-indigo-600):not(.bg-emerald-600\/80):not(.bg-indigo-600\/90):not(.video-stage-surface *) {
+html.light .text-white:not(.syncwave-cyan-btn):not(.syncwave-gradient-btn):not(.bg-indigo-600):not(.bg-emerald-600\/80):not(.bg-indigo-600\/90):not(.bg-sky-500):not(.bg-rose-500):not(.bg-emerald-500):not(.bg-amber-500):not(.bg-indigo-500):not(.bg-black\/70):not(.from-violet-500):not(.from-indigo-500):not(.video-stage-surface *) {
   color: #0F172A !important;
+}
+
+html.light .border-\[\#0A0F1C\] {
+  border-color: #FFFFFF !important;
 }
 
 html.light .text-slate-100,
@@ -162,8 +176,23 @@ html.light .text-sky-300 {
 }
 
 html.light .text-amber-200,
-html.light .text-amber-300 {
+html.light .text-amber-300,
+html.light .text-amber-400 {
   color: #B45309 !important;
+}
+
+html.light .bg-indigo-600 .text-slate-200,
+html.light .bg-indigo-600 .text-white {
+  color: #F8FAFC !important;
+}
+
+html.light .bg-black\/25:not(.bg-indigo-600 *):not(.video-stage-surface *),
+html.light .bg-black\/30:not(.bg-indigo-600 *):not(.video-stage-surface *) {
+  background-color: rgba(15, 23, 42, 0.06) !important;
+}
+
+html.light .bg-black\/75 {
+  background-color: rgba(15, 23, 42, 0.38) !important;
 }
 
 html.light .text-rose-200,
@@ -239,6 +268,204 @@ html.light div.video-stage-surface .border-white\/10 {
 
 .animate-float-reaction {
   animation: floatUpFade 2.6s ease-out forwards;
+}
+
+@keyframes fadeInSlide {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes modalPop {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes floatGentle {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes pingRing {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0.45;
+  }
+}
+
+@keyframes meshDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-1.5%, 1.5%, 0) scale(1.03);
+  }
+}
+
+@keyframes cardCascadeDown {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes cardSlideUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes logoWaveSurge {
+  0% {
+    transform: scale(0.92);
+    box-shadow: 0 0 0 rgba(0, 229, 255, 0);
+  }
+  45% {
+    transform: scale(1.04);
+    box-shadow: 0 0 24px rgba(0, 229, 255, 0.45);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+  }
+}
+
+@keyframes fieldSwapIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes capsuleStretch {
+  0% {
+    transform: scaleX(1);
+  }
+  40% {
+    transform: scaleX(1.08);
+  }
+  100% {
+    transform: scaleX(1);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeInSlide 0.22s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-tab-enter {
+  animation: fadeInSlide 0.18s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-modal-pop {
+  animation: modalPop 0.24s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-float-gentle {
+  animation: floatGentle 4s ease-in-out infinite;
+}
+
+.animate-ping-ring {
+  animation: pingRing 2s ease-in-out infinite;
+}
+
+.animate-mesh-drift {
+  animation: meshDrift 18s ease-in-out infinite;
+}
+
+.animate-card-cascade {
+  animation: cardCascadeDown 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-card-slide-up {
+  animation: cardSlideUp 0.58s cubic-bezier(0.25, 1, 0.5, 1) 0.08s both;
+}
+
+.animate-logo-surge {
+  animation: logoWaveSurge 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.15s both,
+    floatGentle 4s ease-in-out 1.1s infinite;
+}
+
+.animate-field-swap {
+  animation: fieldSwapIn 0.24s cubic-bezier(0.215, 0.61, 0.355, 1) both;
+}
+
+.animate-capsule-stretch {
+  animation: capsuleStretch 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.auth-pill-slider {
+  transition: transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.auth-collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition: grid-template-rows 0.28s cubic-bezier(0.215, 0.61, 0.355, 1),
+    opacity 0.22s ease;
+}
+
+.auth-collapse[data-collapsed="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+
+.auth-collapse > div {
+  overflow: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .animate-tab-enter,
+  .animate-modal-pop,
+  .animate-float-gentle,
+  .animate-ping-ring,
+  .animate-float-reaction,
+  .animate-mesh-drift,
+  .animate-card-cascade,
+  .animate-card-slide-up,
+  .animate-logo-surge,
+  .animate-field-swap,
+  .animate-capsule-stretch {
+    animation: none !important;
+  }
+  .auth-pill-slider,
+  .auth-collapse {
+    transition: none !important;
+  }
 }
 
 ::-webkit-scrollbar {

@@ -435,6 +435,11 @@ export type ServerMessage =
       type: 'friend:update';
     }
   | {
+      type: 'friend:ping';
+      fromUsername: string;
+      fromDisplayName: string;
+    }
+  | {
       type: 'room:renamed';
       roomName: string;
     }
