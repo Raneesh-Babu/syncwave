@@ -236,22 +236,11 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [dmMessages, setDmMessages] = useState<DecryptedDm[]>([]);
   const [dmInput, setDmInput] = useState('');
   const socialWsRef = React.useRef<WebSocket | null>(null);
-  const socialFriendsRef = React.useRef<FriendEntry[]>(socialFriends);
-  socialFriendsRef.current = socialFriends;
-  const socialProfileRef = React.useRef<SocialProfile | null>(socialProfile);
-  socialProfileRef.current = socialProfile;
-
-  useEffect(() => {
-    return () => {
-      if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
-    };
-  }, []);
 
   const refreshSocialFriends = useCallback(async () => {
-    const profile = socialProfileRef.current;
-    if (!profile) return;
+    if (!socialProfile) return;
     try {
-      const res = await fetch(`/api/friends?userToken=${encodeURIComponent(profile.userToken)}`);
+      const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
       if (res.ok) {
         const data = (await res.json()) as { friends?: FriendEntry[]; blocked?: string[] };
         if (data.friends) setSocialFriends(data.friends);
@@ -266,7 +255,7 @@ export const Lobby: React.FC<LobbyProps> = ({
     } catch {
       // ignore
     }
-  }, [socialProfile?.userToken]);
+  }, [socialProfile]);
 
   useEffect(() => {
     const clearBadge = () => {
@@ -296,13 +285,12 @@ export const Lobby: React.FC<LobbyProps> = ({
   }, [unreadDmMap, socialFriends, incomingInvite]);
 
   useEffect(() => {
-    const profile = socialProfileRef.current;
-    if (!profile) return;
+    if (!socialProfile) return;
 
     // Ensure Baserow / server has our saved profile & push subscription
     void (async () => {
       try {
-        const meRes = await fetch(`/api/users/me?userToken=${encodeURIComponent(profile.userToken)}`);
+        const meRes = await fetch(`/api/users/me?userToken=${encodeURIComponent(socialProfile.userToken)}`);
         const meData = meRes.ok ? ((await meRes.json()) as { publicKeyJwk?: Record<string, unknown> }) : null;
         if (meRes.status === 404 || !meData?.publicKeyJwk?.x) {
           const { publicKeyJwk } = await getOrCreateIdentityKeyPair();
@@ -310,9 +298,9 @@ export const Lobby: React.FC<LobbyProps> = ({
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              username: profile.username,
-              userToken: profile.userToken,
-              displayName: profile.displayName,
+              username: socialProfile.username,
+              userToken: socialProfile.userToken,
+              displayName: socialProfile.displayName,
               publicKeyJwk,
             }),
           });
@@ -321,14 +309,14 @@ export const Lobby: React.FC<LobbyProps> = ({
         // ignore
       }
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        const pushRes = await subscribeToWebPush(profile.userToken);
+        const pushRes = await subscribeToWebPush(socialProfile.userToken);
         if (pushRes.ok) setPushActive(true);
       }
       if (notifThumb) {
         void fetch('/api/users/notification-icon', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userToken: profile.userToken, icon: notifThumb }),
+          body: JSON.stringify({ userToken: socialProfile.userToken, icon: notifThumb }),
         });
       }
       void refreshSocialFriends();
@@ -342,8 +330,8 @@ export const Lobby: React.FC<LobbyProps> = ({
       ws.send(
         JSON.stringify({
           type: 'social:auth',
-          userToken: profile.userToken,
-          username: profile.username,
+          userToken: socialProfile.userToken,
+          username: socialProfile.username,
         }),
       );
     };
@@ -370,9 +358,9 @@ export const Lobby: React.FC<LobbyProps> = ({
           });
           playReceivePing();
         } else if (msg.type === 'dm:receive') {
-          const peerName = msg.fromUsername === profile.username ? msg.toUsername : msg.fromUsername;
-          const res = await fetch(`/api/friends?userToken=${encodeURIComponent(profile.userToken)}`);
-          let list = socialFriendsRef.current;
+          const peerName = msg.fromUsername === socialProfile.username ? msg.toUsername : msg.fromUsername;
+          const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+          let list = socialFriends;
           if (res.ok) {
             const data = (await res.json()) as { friends?: FriendEntry[] };
             if (data.friends) {
@@ -382,12 +370,12 @@ export const Lobby: React.FC<LobbyProps> = ({
           }
           const friendObj = list.find((f) => f.username === peerName);
           if (friendObj) {
-            const decrypted = await decryptIncomingDirectMessage(profile.username, friendObj, msg);
+            const decrypted = await decryptIncomingDirectMessage(socialProfile.username, friendObj, msg);
             const updated = appendDmHistory(peerName, decrypted);
             setActiveDmFriend((cur) => {
               if (cur && cur.username === peerName) {
                 setDmMessages(updated);
-              } else if (msg.fromUsername !== profile.username) {
+              } else if (msg.fromUsername !== socialProfile.username) {
                 playReceivePing();
                 setUnreadDmMap((prev) => ({ ...prev, [peerName]: (prev[peerName] || 0) + 1 }));
               }
@@ -404,7 +392,7 @@ export const Lobby: React.FC<LobbyProps> = ({
       ws.close();
       socialWsRef.current = null;
     };
-  }, [socialProfile?.userToken, socialProfile?.username, refreshSocialFriends]);
+  }, [socialProfile, refreshSocialFriends]);
 
   const handleClaimUsername = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -554,18 +542,16 @@ export const Lobby: React.FC<LobbyProps> = ({
         setSocialFeedback(data.error || 'Could not open private chat.');
         return;
       }
-      if (socialWsRef.current?.readyState === WebSocket.OPEN) {
-        socialWsRef.current.send(
-          JSON.stringify({
-            type: 'room:invite',
-            toUsername: friend.username,
-            roomId: data.roomId,
-            roomName: data.roomName || `${friend.displayName} Private Chat`,
+      socialWsRef.current?.send(
+        JSON.stringify({
+          type: 'room:invite',
+          toUsername: friend.username,
+          roomId: data.roomId,
+          roomName: data.roomName || `${friend.displayName} Private Chat`,
           secret,
-            chatOnly: true,
-          }),
-        );
-      }
+          chatOnly: true,
+        }),
+      );
       onJoinRoom({
         roomId: data.roomId,
         displayName: displayName.trim() || socialProfile.displayName,

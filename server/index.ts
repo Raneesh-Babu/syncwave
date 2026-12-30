@@ -74,7 +74,7 @@ function isPrivateOrReservedIp(ip: string): boolean {
   if (net.isIPv6(lower)) {
     if (lower === '::' || lower === '::1') return true;
     if (lower.startsWith('fc') || lower.startsWith('fd')) return true;
-    if (/^fe[89ab][0-9a-f]/.test(lower) || lower.startsWith('ff')) return true;
+    if (lower.startsWith('fe80') || lower.startsWith('ff')) return true;
     return false;
   }
   return true;
@@ -89,14 +89,6 @@ interface LinkPreviewData {
 }
 
 const linkPreviewCache = new Map<string, { data: LinkPreviewData; expiresAt: number }>();
-
-function setLinkPreviewCache(key: string, entry: { data: LinkPreviewData; expiresAt: number }): void {
-  if (linkPreviewCache.size >= 500) {
-    const firstKey = linkPreviewCache.keys().next().value;
-    if (firstKey) linkPreviewCache.delete(firstKey);
-  }
-  linkPreviewCache.set(key, entry);
-}
 
 function extractMetaTag(html: string, key: string): string | undefined {
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -268,7 +260,7 @@ app.get('/api/link-preview', async (req, res) => {
     } catch {
       // fallback to basic YouTube card
     }
-    setLinkPreviewCache(rawUrl, { data, expiresAt: Date.now() + 15 * 60_000 });
+    linkPreviewCache.set(rawUrl, { data, expiresAt: Date.now() + 15 * 60_000 });
     res.json(data);
     return;
   }
@@ -298,7 +290,7 @@ app.get('/api/link-preview', async (req, res) => {
 
     if (!response.ok || response.status >= 300) {
       const fallback: LinkPreviewData = { url: rawUrl, title: parsed.hostname, siteName: parsed.hostname };
-      setLinkPreviewCache(rawUrl, { data: fallback, expiresAt: Date.now() + 5 * 60_000 });
+      linkPreviewCache.set(rawUrl, { data: fallback, expiresAt: Date.now() + 5 * 60_000 });
       res.json(fallback);
       return;
     }
@@ -348,7 +340,11 @@ app.get('/api/link-preview', async (req, res) => {
     const siteName = sanitizeText(extractMetaTag(html, 'og:site_name') || parsed.hostname, 60) || parsed.hostname;
 
     const data: LinkPreviewData = { url: rawUrl, title, description, image, siteName };
-    setLinkPreviewCache(rawUrl, { data, expiresAt: Date.now() + 15 * 60_000 });
+    if (linkPreviewCache.size > 500) {
+      const firstKey = linkPreviewCache.keys().next().value;
+      if (firstKey) linkPreviewCache.delete(firstKey);
+    }
+    linkPreviewCache.set(rawUrl, { data, expiresAt: Date.now() + 15 * 60_000 });
     res.json(data);
   } catch {
     res.json({ url: rawUrl, title: parsed.hostname, siteName: parsed.hostname });
@@ -373,11 +369,7 @@ app.get('/api/gdrive/:fileId', async (req, res) => {
 
   try {
     let targetUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=t`;
-    let upstream = await fetch(targetUrl, {
-      headers: fetchHeaders,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(15000),
-    });
+    let upstream = await fetch(targetUrl, { headers: fetchHeaders, redirect: 'follow' });
 
     const contentType = upstream.headers.get('content-type') || '';
     if (contentType.includes('text/html')) {
@@ -387,11 +379,7 @@ app.get('/api/gdrive/:fileId', async (req, res) => {
       if (uuidMatch?.[1]) {
         const confirmVal = confirmMatch?.[1] || 't';
         targetUrl = `https://drive.usercontent.google.com/download?id=${encodeURIComponent(fileId)}&export=download&confirm=${encodeURIComponent(confirmVal)}&uuid=${encodeURIComponent(uuidMatch[1])}`;
-        upstream = await fetch(targetUrl, {
-          headers: fetchHeaders,
-          redirect: 'follow',
-          signal: AbortSignal.timeout(15000),
-        });
+        upstream = await fetch(targetUrl, { headers: fetchHeaders, redirect: 'follow' });
       } else {
         res.status(502).json({ error: 'Google Drive file is not publicly accessible or requires sign-in.' });
         return;
@@ -413,13 +401,6 @@ app.get('/api/gdrive/:fileId', async (req, res) => {
     if (contentRange) res.setHeader('Content-Range', contentRange);
 
     const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
-    nodeStream.on('error', () => {
-      if (!res.headersSent) {
-        res.status(502).end();
-      } else {
-        res.destroy();
-      }
-    });
     req.on('close', () => nodeStream.destroy());
     nodeStream.pipe(res);
   } catch {
@@ -679,17 +660,7 @@ app.delete('/api/users/me', async (req, res) => {
     res.status(404).json({ error: 'Account not found.' });
     return;
   }
-  const activeSockets = onlineSocialSockets.get(deleted);
-  if (activeSockets) {
-    for (const sock of activeSockets) {
-      try {
-        sock.close(4001, 'Account deleted');
-      } catch {
-        // ignore
-      }
-    }
-    onlineSocialSockets.delete(deleted);
-  }
+  onlineSocialSockets.delete(deleted);
   res.json({ ok: true });
 });
 
@@ -727,18 +698,13 @@ app.post('/api/users/display-name', async (req, res) => {
 });
 
 app.post('/api/friends/ping', strictRoomLimiter, (req, res) => {
-  const { userToken, targetUsername, toUsername } = req.body as {
-    userToken?: string;
-    targetUsername?: string;
-    toUsername?: string;
-  };
-  const me = socialStore.getUserByToken(typeof userToken === 'string' ? userToken : '');
+  const { userToken, targetUsername } = req.body as { userToken?: string; targetUsername?: string };
+  const me = socialStore.getUserByToken(userToken || '');
   if (!me) {
     res.status(401).json({ error: 'Register a username first.' });
     return;
   }
-  const rawTarget = typeof targetUsername === 'string' ? targetUsername : typeof toUsername === 'string' ? toUsername : '';
-  const cleanTarget = rawTarget.toLowerCase().trim().replace(/^@/, '');
+  const cleanTarget = (targetUsername || '').toLowerCase().trim().replace(/^@/, '');
   if (!socialStore.areFriends(me.username, cleanTarget)) {
     res.status(403).json({ error: 'You can only ping accepted friends.' });
     return;
@@ -1033,10 +999,6 @@ wss.on('connection', (ws: WebSocket, req) => {
   let socialUsername: string | null = null;
   let intentionalLeave = false;
 
-  ws.on('error', () => {
-    // Prevent unhandled socket error from crashing the server
-  });
-
   ws.on('message', (raw) => {
     let msg: ClientMessage;
     try {
@@ -1046,187 +1008,145 @@ wss.on('connection', (ws: WebSocket, req) => {
     }
 
     if (!msg || typeof msg.type !== 'string') return;
-    try {
-      if (msg.type === 'sync:ping') {
-        if (typeof msg.t0 === 'number' && Number.isFinite(msg.t0) && ws.readyState === 1) {
-          ws.send(JSON.stringify({ type: 'sync:pong', t0: msg.t0, serverTime: Date.now() }));
+
+    if (msg.type === 'sync:ping') {
+      if (typeof msg.t0 === 'number' && Number.isFinite(msg.t0)) {
+        ws.send(JSON.stringify({ type: 'sync:pong', t0: msg.t0, serverTime: Date.now() }));
+      }
+      return;
+    }
+
+    if (msg.type === 'social:auth') {
+      const user = socialStore.getUserByToken(msg.userToken);
+      if (user && user.username === msg.username.toLowerCase().trim()) {
+        socialUsername = user.username;
+        if (currentPeer) {
+          currentPeer.username = socialUsername;
+          if (currentRoom) {
+            broadcastParticipants(currentRoom);
+            replayFriendRoomFeed(ws, currentRoom, socialUsername);
+          }
         }
+        let set = onlineSocialSockets.get(socialUsername);
+        if (!set) {
+          set = new Set();
+          onlineSocialSockets.set(socialUsername, set);
+        }
+        set.add(ws);
+        socialStore.markOnline(socialUsername);
+        broadcastPresenceToFriends(socialUsername, true);
+
+        const queued = socialStore.popOfflineDms(socialUsername);
+        for (const dm of queued) {
+          ws.send(JSON.stringify({ type: 'dm:receive', ...dm }));
+        }
+      }
+      return;
+    }
+
+    if (msg.type === 'dm:send') {
+      if (!socialUsername) return;
+      const target = msg.toUsername.toLowerCase().trim();
+      if (!socialStore.areFriends(socialUsername, target)) return;
+      const dmPayload = {
+        id: msg.id,
+        fromUsername: socialUsername,
+        toUsername: target,
+        timestamp: msg.timestamp || Date.now(),
+        iv: msg.iv,
+        ciphertext: msg.ciphertext,
+      };
+      const delivered = sendToSocialUser(target, { type: 'dm:receive', ...dmPayload });
+      if (!delivered) {
+        void socialStore.queueOfflineDm(dmPayload);
+      }
+      const sender = socialStore.getUserByUsername(socialUsername);
+      void socialStore.sendPushToUser(target, {
+        title: sender?.displayName || `@${socialUsername}`,
+        body: 'Sent you an encrypted direct message',
+        url: '/',
+        tag: `dm-${socialUsername}`,
+      });
+      return;
+    }
+
+    if (msg.type === 'room:invite') {
+      if (!socialUsername) return;
+      const target = msg.toUsername.toLowerCase().trim();
+      if (!socialStore.areFriends(socialUsername, target)) return;
+      const sender = socialStore.getUserByUsername(socialUsername);
+      const invitePayload = {
+        fromUsername: socialUsername,
+        fromDisplayName: sender?.displayName || `@${socialUsername}`,
+        roomId: msg.roomId,
+        roomName: sanitizeText(msg.roomName, 60, 'SyncWave Party'),
+        secret: msg.secret,
+        chatOnly: Boolean(msg.chatOnly),
+      };
+      const delivered = sendToSocialUser(target, { type: 'room:invite', ...invitePayload });
+      const joinPath = msg.chatOnly
+        ? `/?chatWith=${encodeURIComponent(socialUsername)}`
+        : `/?room=${encodeURIComponent(msg.roomId)}${msg.secret ? `&key=${encodeURIComponent(msg.secret)}` : ''}`;
+      void socialStore.sendPushToUser(target, {
+        title: msg.chatOnly ? invitePayload.fromDisplayName : `${invitePayload.fromDisplayName} invited you!`,
+        body: msg.chatOnly ? 'Opened a Private Chat with you' : `Tap to join "${invitePayload.roomName}"`,
+        url: joinPath,
+        tag: msg.chatOnly ? `chat-${socialUsername}` : `invite-${msg.roomId}`,
+      });
+      if (!delivered && msg.chatOnly) {
+        // already notified via Web Push above
+      }
+      return;
+    }
+
+    if (msg.type === 'room:join') {
+      if (currentRoom && currentPeer) {
+        roomManager.removePeer(currentRoom, currentPeer.id);
+      }
+
+      const room = roomManager.getRoom(msg.roomId);
+      if (!room) {
+        ws.send(JSON.stringify({ type: 'room:error', code: 'NOT_FOUND', message: 'Party code does not exist or has expired.' }));
         return;
       }
 
-      if (msg.type === 'social:auth') {
-        if (typeof msg.userToken !== 'string' || typeof msg.username !== 'string') return;
-        const user = socialStore.getUserByToken(msg.userToken);
-        if (user && user.username === msg.username.toLowerCase().trim()) {
-          if (socialUsername && socialUsername !== user.username) {
-            const prevSet = onlineSocialSockets.get(socialUsername);
-            if (prevSet) {
-              prevSet.delete(ws);
-              if (prevSet.size === 0) onlineSocialSockets.delete(socialUsername);
-            }
-            if (socialStore.markOffline(socialUsername)) {
-              broadcastPresenceToFriends(socialUsername, false);
-            }
-          }
-          socialUsername = user.username;
-          if (currentPeer) {
-            currentPeer.username = socialUsername;
-            if (currentRoom) {
-              broadcastParticipants(currentRoom);
-              replayFriendRoomFeed(ws, currentRoom, socialUsername);
-            }
-          }
-          let set = onlineSocialSockets.get(socialUsername);
-          if (!set) {
-            set = new Set();
-            onlineSocialSockets.set(socialUsername, set);
-          }
-          set.add(ws);
-          socialStore.markOnline(socialUsername);
-          broadcastPresenceToFriends(socialUsername, true);
-
-          const queued = socialStore.popOfflineDms(socialUsername);
-          for (const dm of queued) {
-            if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'dm:receive', ...dm }));
-          }
-        }
+      if (!roomManager.verifyRoomAccess(room.id, msg.authVerifier)) {
+        ws.send(JSON.stringify({ type: 'room:error', code: 'UNAUTHORIZED', message: 'Invalid passphrase or party key.' }));
         return;
       }
 
-      if (msg.type === 'dm:send') {
-        if (!socialUsername || typeof msg.toUsername !== 'string') return;
-        if (
-          typeof msg.id !== 'string' ||
-          typeof msg.iv !== 'string' ||
-          typeof msg.ciphertext !== 'string' ||
-          msg.id.length > 80 ||
-          msg.iv.length > 128 ||
-          msg.ciphertext.length > 2_000_000
-        ) {
-          return;
-        }
-        const target = msg.toUsername.toLowerCase().trim();
-        if (!socialStore.areFriends(socialUsername, target)) return;
-        const dmPayload = {
-          id: msg.id,
-          fromUsername: socialUsername,
-          toUsername: target,
-          timestamp: typeof msg.timestamp === 'number' ? msg.timestamp : Date.now(),
-          iv: msg.iv,
-          ciphertext: msg.ciphertext,
-        };
-        const delivered = sendToSocialUser(target, { type: 'dm:receive', ...dmPayload });
-        if (!delivered) {
-          void socialStore.queueOfflineDm(dmPayload);
-        }
-        const sender = socialStore.getUserByUsername(socialUsername);
-        void socialStore.sendPushToUser(target, {
-          title: sender?.displayName || `@${socialUsername}`,
-          body: 'Sent you an encrypted direct message',
-          url: '/',
-          tag: `dm-${socialUsername}`,
+      if (room.settings.roomLocked && room.peers.size > 0) {
+        ws.send(JSON.stringify({ type: 'room:error', code: 'LOCKED', message: 'This party is locked by the host.' }));
+        return;
+      }
+
+      const token = sanitizeText(msg.clientToken ?? '', 64) || nanoid(12);
+      const wasKicked = room.kickedTokens.has(token);
+      const wasAdmitted = room.admittedTokens.has(token);
+      const isFull = Boolean(room.settings.maxViewers && room.peers.size >= room.settings.maxViewers);
+
+      if (wasKicked || (!wasAdmitted && isFull)) {
+        const wId = nanoid(10);
+        const reason: 'full' | 'removed' = wasKicked ? 'removed' : 'full';
+        room.waitingPeers.set(wId, {
+          id: wId,
+          ws,
+          displayName: sanitizeText(msg.displayName, 24, 'Guest'),
+          username: socialUsername ?? undefined,
+          clientToken: token,
+          reason,
         });
-        return;
-      }
-
-      if (msg.type === 'room:invite') {
-        if (!socialUsername || typeof msg.toUsername !== 'string' || typeof msg.roomId !== 'string') return;
-        const target = msg.toUsername.toLowerCase().trim();
-        if (!socialStore.areFriends(socialUsername, target)) return;
-        const sender = socialStore.getUserByUsername(socialUsername);
-        const invitePayload = {
-          fromUsername: socialUsername,
-          fromDisplayName: sender?.displayName || `@${socialUsername}`,
-          roomId: msg.roomId,
-          roomName: sanitizeText(msg.roomName, 60, 'SyncWave Party'),
-          secret: typeof msg.secret === 'string' ? msg.secret : undefined,
-          chatOnly: Boolean(msg.chatOnly),
-        };
-        sendToSocialUser(target, { type: 'room:invite', ...invitePayload });
-        const joinPath = msg.chatOnly
-          ? `/?chatWith=${encodeURIComponent(socialUsername)}`
-          : `/?room=${encodeURIComponent(msg.roomId)}${invitePayload.secret ? `&key=${encodeURIComponent(invitePayload.secret)}` : ''}`;
-        void socialStore.sendPushToUser(target, {
-          title: msg.chatOnly ? invitePayload.fromDisplayName : `${invitePayload.fromDisplayName} invited you!`,
-          body: msg.chatOnly ? 'Opened a Private Chat with you' : `Tap to join "${invitePayload.roomName}"`,
-          url: joinPath,
-          tag: msg.chatOnly ? `chat-${socialUsername}` : `invite-${msg.roomId}`,
-        });
-        return;
-      }
-
-      if (msg.type === 'room:join') {
-        if (typeof msg.roomId !== 'string') return;
-        if (waitingRoom && waitingId) {
-          waitingRoom.waitingPeers.delete(waitingId);
-          waitingRoom = null;
-          waitingId = null;
-        }
-        if (currentRoom && currentPeer) {
-          const oldRoom = currentRoom;
-          roomManager.removePeer(oldRoom, currentPeer.id);
-          currentRoom = null;
-          currentPeer = null;
-          if (oldRoom.peers.size > 0) broadcastParticipants(oldRoom);
-        }
-
-        const room = roomManager.getRoom(msg.roomId);
-        if (!room) {
-          if (ws.readyState === 1) {
-            ws.send(JSON.stringify({ type: 'room:error', code: 'NOT_FOUND', message: 'Party code does not exist or has expired.' }));
-          }
-          return;
-        }
-
-        if (!roomManager.verifyRoomAccess(room.id, msg.authVerifier)) {
-          if (ws.readyState === 1) {
-            ws.send(JSON.stringify({ type: 'room:error', code: 'UNAUTHORIZED', message: 'Invalid passphrase or party key.' }));
-          }
-          return;
-        }
-
-        if (room.settings.roomLocked && room.peers.size > 0) {
-          if (ws.readyState === 1) {
-            ws.send(JSON.stringify({ type: 'room:error', code: 'LOCKED', message: 'This party is locked by the host.' }));
-          }
-          return;
-        }
-
-        const token = sanitizeText(msg.clientToken ?? '', 64) || nanoid(12);
-        const wasKicked = room.kickedTokens.has(token);
-        const wasAdmitted = room.admittedTokens.has(token);
-        const isFull = Boolean(room.settings.maxViewers && room.peers.size >= room.settings.maxViewers);
-
-        if (wasKicked || (!wasAdmitted && isFull)) {
-          const wId = nanoid(10);
-          const reason: 'full' | 'removed' = wasKicked ? 'removed' : 'full';
-          room.waitingPeers.set(wId, {
-            id: wId,
-            ws,
-            displayName: sanitizeText(msg.displayName, 24, 'Guest'),
-            username: socialUsername ?? undefined,
-            clientToken: token,
+        waitingRoom = room;
+        waitingId = wId;
+        ws.send(
+          JSON.stringify({
+            type: 'room:waiting',
             reason,
-            onAdmitted: (admittedRoom, peer) => {
-              currentRoom = admittedRoom;
-              currentPeer = peer;
-              waitingRoom = null;
-              waitingId = null;
-            },
-          });
-          waitingRoom = room;
-          waitingId = wId;
-          if (ws.readyState === 1) {
-            ws.send(
-              JSON.stringify({
-                type: 'room:waiting',
-                reason,
-                message: wasKicked
-                  ? 'You were removed earlier. Waiting for the host to admit you…'
-                  : `Party is full (${room.settings.maxViewers}/${room.settings.maxViewers}). Waiting for the host to admit you…`,
-              }),
-            );
-          }
+            message: wasKicked
+              ? 'You were removed earlier. Waiting for the host to admit you…'
+              : `Party is full (${room.settings.maxViewers}/${room.settings.maxViewers}). Waiting for the host to admit you…`,
+          }),
+        );
         const hostPeer = room.peers.get(room.hostId);
         if (hostPeer) {
           roomManager.sendToPeer(hostPeer, {
@@ -1618,7 +1538,6 @@ wss.on('connection', (ws: WebSocket, req) => {
           waiting.clientToken,
         );
         if (waiting.username) admittedPeer.username = waiting.username;
-        waiting.onAdmitted?.(currentRoom, admittedPeer);
         // Notify host that knock is resolved
         roomManager.sendToPeer(currentPeer, {
           type: 'room:knock-resolved',
@@ -1959,7 +1878,6 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'chat:clear': {
-        if (currentPeer.id !== currentRoom.hostId && currentRoom.settings.hostOnlyControls) return;
         if (currentRoom.recentFeed) currentRoom.recentFeed.length = 0;
         if (currentRoom.recentEnvelopes) currentRoom.recentEnvelopes.length = 0;
         currentRoom.pendingEnvelopes?.clear();
@@ -1992,9 +1910,6 @@ wss.on('connection', (ws: WebSocket, req) => {
         });
         break;
       }
-    }
-    } catch (err) {
-      console.warn('[WS] Handled message error:', err);
     }
   });
 
@@ -2035,26 +1950,20 @@ wss.on('connection', (ws: WebSocket, req) => {
   });
 });
 
-void socialStore
-  .init()
-  .then(() => socialStore.purgeInactiveUsers())
-  .catch((err) => console.warn('[SocialStore] Startup init/purge error:', err));
+void socialStore.init().then(() => socialStore.purgeInactiveUsers());
 
 setInterval(() => {
-  void socialStore
-    .purgeInactiveUsers()
-    .then((purged) => {
-      const notifyTargets = new Set<string>();
-      for (const entry of purged) {
-        for (const friend of entry.friendUsernames) {
-          notifyTargets.add(friend);
-        }
+  void socialStore.purgeInactiveUsers().then((purged) => {
+    const notifyTargets = new Set<string>();
+    for (const entry of purged) {
+      for (const friend of entry.friendUsernames) {
+        notifyTargets.add(friend);
       }
-      for (const friend of notifyTargets) {
-        sendToSocialUser(friend, { type: 'friend:update' });
-      }
-    })
-    .catch((err) => console.warn('[SocialStore] Scheduled purge error:', err));
+    }
+    for (const friend of notifyTargets) {
+      sendToSocialUser(friend, { type: 'friend:update' });
+    }
+  });
 }, 6 * 3600_000).unref();
 
 server.listen(PORT, () => {

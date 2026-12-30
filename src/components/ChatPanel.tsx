@@ -840,18 +840,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
         reader.onload = () => {
           notifyTyping(false, 'media');
           if (typeof reader.result === 'string') {
-            onSendMessage(
-              draft.trim() || '',
-              {
-                dataUrl: reader.result,
-                name: file.name,
-                mediaType: 'video',
-                viewOnce: viewOnceEnabled,
-              },
-              replyingTo ?? undefined,
-            );
+            onSendMessage(draft.trim() || '', {
+              dataUrl: reader.result,
+              name: file.name,
+              mediaType: 'video',
+              viewOnce: viewOnceEnabled,
+            });
             setDraft('');
-            setReplyingTo(null);
           }
         };
         reader.readAsDataURL(file);
@@ -860,18 +855,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
 
       const dataUrl = await compressImageToDataUrl(file);
       notifyTyping(false, 'media');
-      onSendMessage(
-        draft.trim() || '',
-        {
-          dataUrl,
-          name: file.name,
-          mediaType: 'image',
-          viewOnce: viewOnceEnabled,
-        },
-        replyingTo ?? undefined,
-      );
+      onSendMessage(draft.trim() || '', {
+        dataUrl,
+        name: file.name,
+        mediaType: 'image',
+        viewOnce: viewOnceEnabled,
+      });
       setDraft('');
-      setReplyingTo(null);
     } catch {
       notifyTyping(false, 'media');
       setMediaNotice('Could not attach media file.');
@@ -1150,6 +1140,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
               {keyFingerprint || '••••-••••'}
             </span>
           </div>
+
+          {hasNewUnreadBelow && (
+            <button
+              type="button"
+              onClick={() => {
+                if (feedRef.current) {
+                  feedRef.current.scrollTo({
+                    top: privateChatProtection ? feedRef.current.scrollHeight : 0,
+                    behavior: 'smooth',
+                  });
+                }
+                setHasNewUnreadBelow(false);
+              }}
+              className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
+            >
+              ↓ New message
+            </button>
+          )}
         </div>
       )}
 
@@ -2023,7 +2031,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
               }}
               className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
             >
-              {privateChatProtection ? '↓ New message' : '↑ New message'}
+              ↓ New message
             </button>
           )}
         </div>
@@ -2162,6 +2170,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
               })
             )}
           </div>
+
+          {hasNewUnreadBelow && (
+            <button
+              type="button"
+              onClick={() => {
+                if (feedRef.current) {
+                  feedRef.current.scrollTo({
+                    top: privateChatProtection ? feedRef.current.scrollHeight : 0,
+                    behavior: 'smooth',
+                  });
+                }
+                setHasNewUnreadBelow(false);
+              }}
+              className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
+            >
+              ↓ New message
+            </button>
+          )}
         </div>
       )}
 
@@ -2440,6 +2466,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
               </div>
             ))}
           </div>
+
+          {hasNewUnreadBelow && (
+            <button
+              type="button"
+              onClick={() => {
+                if (feedRef.current) {
+                  feedRef.current.scrollTo({
+                    top: privateChatProtection ? feedRef.current.scrollHeight : 0,
+                    behavior: 'smooth',
+                  });
+                }
+                setHasNewUnreadBelow(false);
+              }}
+              className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
+            >
+              ↓ New message
+            </button>
+          )}
         </div>
       )}
 
@@ -2492,6 +2536,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
               </button>
             </div>
           </div>
+
+          {hasNewUnreadBelow && (
+            <button
+              type="button"
+              onClick={() => {
+                if (feedRef.current) {
+                  feedRef.current.scrollTo({
+                    top: privateChatProtection ? feedRef.current.scrollHeight : 0,
+                    behavior: 'smooth',
+                  });
+                }
+                setHasNewUnreadBelow(false);
+              }}
+              className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
+            >
+              ↓ New message
+            </button>
+          )}
         </div>
       )}
 
@@ -2560,6 +2622,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
               </span>
             </div>
           </div>
+
+          {hasNewUnreadBelow && (
+            <button
+              type="button"
+              onClick={() => {
+                if (feedRef.current) {
+                  feedRef.current.scrollTo({
+                    top: privateChatProtection ? feedRef.current.scrollHeight : 0,
+                    behavior: 'smooth',
+                  });
+                }
+                setHasNewUnreadBelow(false);
+              }}
+              className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
+            >
+              ↓ New message
+            </button>
+          )}
         </div>
       )}
     </aside>

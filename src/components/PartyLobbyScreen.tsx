@@ -69,13 +69,9 @@ export const PartyLobbyScreen: React.FC<PartyLobbyScreenProps> = ({
   const chatContainerRef = useRef<HTMLDivElement | null>(null);
 
   const handleCopyCodeOnly = async () => {
-    try {
-      await navigator.clipboard.writeText(roomId);
-      setCopiedCodeOnly(true);
-      setTimeout(() => setCopiedCodeOnly(false), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
+    await navigator.clipboard.writeText(roomId);
+    setCopiedCodeOnly(true);
+    setTimeout(() => setCopiedCodeOnly(false), 1800);
   };
 
   const me = participants.find((p) => p.id === myId);

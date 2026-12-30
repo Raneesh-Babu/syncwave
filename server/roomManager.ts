@@ -41,7 +41,6 @@ export interface WaitingPeer {
   username?: string;
   clientToken: string;
   reason: 'full' | 'removed';
-  onAdmitted?: (room: Room, peer: PeerConnection) => void;
 }
 
 export type RecentRoomFeedItem =

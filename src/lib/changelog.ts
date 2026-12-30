@@ -7,16 +7,6 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
-    version: 'v3.37',
-    date: '30/12/2026',
-    title: 'Full-Stack Stability, Sync, WebRTC & Light Mode Fixes',
-    items: [
-      'Fixed waiting-room admission state binding, WS/stream error handlers, Baserow cleanup on delete/rename, and Friend Ping target field compatibility.',
-      'Fixed Lobby WS reconnect storm on display-name edits, ?chatWith open race, #key= push invite routing, and SW notification focus.',
-      'Fixed WatchRoom sync:ping clock base, P2P/voice ICE cleanup, desktop Chat-Only height, Audio Mode grid width, VideoStage YouTube/PiP cleanup, and Light Mode button text contrast.',
-    ],
-  },
-  {
     version: 'v3.36',
     date: '30/12/2026',
     title: 'Auth Tab White Text Fix & Recovery Key Paste Button',

@@ -65,14 +65,11 @@ export function App() {
         try {
           const parsed = new URL(data.url, window.location.origin);
           const roomId = parsed.searchParams.get('room');
-          const key = parsed.hash.startsWith('#key=')
-            ? decodeURIComponent(parsed.hash.slice(5))
-            : parsed.searchParams.get('key') || undefined;
+          const key = parsed.searchParams.get('key') || undefined;
           if (roomId && sessionRef.current?.roomId === roomId) {
             return;
           }
           if (roomId) {
-            window.history.pushState({}, '', data.url);
             setSession({
               roomId,
               displayName: localStorage.getItem('syncwave:name') || 'Guest',

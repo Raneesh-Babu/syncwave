@@ -75,9 +75,9 @@ self.addEventListener('notificationclick', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ('focus' in client) {
-          return client.focus().then((focused) => {
-            (focused || client).postMessage({ type: 'SYNCWAVE_NAVIGATE', url: targetUrl });
-          });
+          client.focus();
+          client.postMessage({ type: 'SYNCWAVE_NAVIGATE', url: targetUrl });
+          return;
         }
       }
       if (self.clients.openWindow) {

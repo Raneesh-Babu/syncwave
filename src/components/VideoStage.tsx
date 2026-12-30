@@ -428,19 +428,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (ytPlayerRef.current) {
-        try {
-          ytPlayerRef.current.destroy();
-        } catch {
-          // ignore
-        }
-        ytPlayerRef.current = null;
-      }
-    };
-  }, []);
-
   // 1. Setup YouTube Player when sourceType === 'youtube'
   useEffect(() => {
     if (playbackState.sourceType !== 'youtube') {
@@ -917,9 +904,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           else ytPlayerRef.current.mute?.();
         }
       } else if (e.key.toLowerCase() === 'p') {
-        togglePipRef.current();
+        handleTogglePip();
       } else if (e.key.toLowerCase() === 'f') {
-        toggleFullscreenRef.current();
+        handleToggleFullscreen();
       }
     };
 
@@ -996,8 +983,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   const docPipWindowRef = useRef<Window | null>(null);
   const stagePlaceholderRef = useRef<HTMLDivElement | null>(null);
-  const togglePipRef = useRef<() => void>(() => {});
-  const toggleFullscreenRef = useRef<() => void>(() => {});
 
   const handleTogglePip = async () => {
     // 1. If a Document PiP OS window is open, close it and restore stage
@@ -1098,13 +1083,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     }
   };
 
-  togglePipRef.current = () => {
-    void handleTogglePip();
-  };
-  toggleFullscreenRef.current = () => {
-    void handleToggleFullscreen();
-  };
-
   const canUsePip =
     playbackState.sourceType !== 'none' &&
     !(playbackState.sourceType === 'gdrive' && gdriveFallbackPreview) &&
@@ -1182,20 +1160,15 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   useEffect(() => {
     if (!isInAppMiniPip || !pipPos || typeof window === 'undefined') return;
-    const clampPip = () => {
-      const w = pipSize === 'sm' ? 176 : pipSize === 'lg' ? 320 : 256;
-      const h = Math.round((w * 9) / 16);
-      setPipPos((prev) => {
-        if (!prev) return prev;
-        const clampedX = Math.max(8, Math.min(window.innerWidth - w - 8, prev.x));
-        const clampedY = Math.max(8, Math.min(window.innerHeight - h - 8, prev.y));
-        if (clampedX === prev.x && clampedY === prev.y) return prev;
-        return { x: clampedX, y: clampedY };
-      });
-    };
-    clampPip();
-    window.addEventListener('resize', clampPip);
-    return () => window.removeEventListener('resize', clampPip);
+    const w = pipSize === 'sm' ? 176 : pipSize === 'lg' ? 320 : 256;
+    const h = Math.round((w * 9) / 16);
+    setPipPos((prev) => {
+      if (!prev) return prev;
+      const clampedX = Math.max(8, Math.min(window.innerWidth - w - 8, prev.x));
+      const clampedY = Math.max(8, Math.min(window.innerHeight - h - 8, prev.y));
+      if (clampedX === prev.x && clampedY === prev.y) return prev;
+      return { x: clampedX, y: clampedY };
+    });
   }, [pipSize, isInAppMiniPip]);
 
   const pipWidthClass =

@@ -168,8 +168,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [voiceJoined, setVoiceJoined] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [privateVoiceMode, setPrivateVoiceMode] = useState(false);
-  const privateVoiceModeRef = useRef(privateVoiceMode);
-  privateVoiceModeRef.current = privateVoiceMode;
   const [voiceStatus, setVoiceStatus] = useState<'off' | 'connecting' | 'connected' | 'blocked'>('off');
   const [speakingPeerIds, setSpeakingPeerIds] = useState<Set<string>>(() => new Set());
   const [typingPeers, setTypingPeers] = useState<
@@ -247,8 +245,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
   // Lock mobile viewport to visualViewport so Android/iOS soft keyboard never scrolls video off-screen
   useEffect(() => {
-    const baseHeight = window.innerHeight;
-    const isCoarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
     const updateViewport = () => {
       if (window.innerWidth >= 1280) {
         setViewportStyle(undefined);
@@ -257,7 +253,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       }
       const vv = window.visualViewport;
       if (vv) {
-        setIsKeyboardOpen(isCoarsePointer && vv.height < baseHeight * 0.78);
+        setIsKeyboardOpen(vv.height < window.screen.height * 0.72);
         setViewportStyle({
           position: 'fixed',
           top: `${vv.offsetTop}px`,
@@ -398,7 +394,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         }
         audio.srcObject = stream;
         audio.muted = false;
-        void applyPrivateAudioRouting(audio, privateVoiceModeRef.current);
+        void applyPrivateAudioRouting(audio, privateVoiceMode);
         audio.play().catch(() => {
           setVoiceStatus('blocked');
           const unlockOnTap = () => {
@@ -677,7 +673,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 if (!activeVoiceIds.has(pid)) {
                   pc.close();
                   voicePeersRef.current.delete(pid);
-                  voicePendingIceRef.current.delete(pid);
                   const audio = voiceAudioElsRef.current.get(pid);
                   if (audio) {
                     audio.srcObject = null;
@@ -1111,7 +1106,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         pc.close();
         p2pPeersRef.current.delete(pid);
         p2pChannelsRef.current.delete(pid);
-        p2pPendingIceRef.current.delete(pid);
       }
     }
 
@@ -1170,8 +1164,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       }
       p2pPeersRef.current.clear();
       p2pChannelsRef.current.clear();
-      p2pPendingIceRef.current.clear();
-      p2pChannelsRef.current.clear();
       for (const t of typingTimersRef.current.values()) {
         clearTimeout(t);
       }
@@ -1188,7 +1180,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       if (!visible) return;
       for (let i = 0; i < 3; i++) {
         setTimeout(() => {
-          sendWs({ type: 'sync:ping', t0: Date.now() });
+          sendWs({ type: 'sync:ping', t0: performance.now() });
         }, i * 120);
       }
       const st = playbackStateRef.current;
@@ -2306,13 +2298,12 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         }`}
         style={
           settings.roomMode !== 'chat' &&
-          !audioMode &&
           viewMode === 'custom' &&
           typeof window !== 'undefined' &&
           window.innerWidth >= 1280
             ? {
                 display: 'grid',
-                gridTemplateColumns: `minmax(0, ${customVideoPct}fr) minmax(0, ${100 - customVideoPct}fr)`,
+                gridTemplateColumns: `${customVideoPct}% ${100 - customVideoPct}%`,
               }
             : undefined
         }
@@ -2550,14 +2541,12 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           <div
             className={`w-full flex-1 min-h-0 ${
               settings.roomMode === 'chat'
-                ? 'max-w-3xl mx-auto xl:h-[calc(100dvh-88px)]'
-                : audioMode
-                  ? 'xl:col-span-12 xl:h-[calc(100vh-120px)]'
-                  : viewMode === 'cinema'
-                    ? 'xl:h-[420px]'
-                    : viewMode === 'split'
-                      ? 'xl:col-span-4 xl:h-[calc(100vh-120px)]'
-                      : 'xl:h-[calc(100vh-120px)]'
+                ? 'max-w-3xl mx-auto'
+                : viewMode === 'cinema'
+                  ? 'xl:h-[420px]'
+                  : viewMode === 'split'
+                    ? 'xl:col-span-4 xl:h-[calc(100vh-120px)]'
+                    : 'xl:h-[calc(100vh-120px)]'
             }`}
           >
             <ChatPanel

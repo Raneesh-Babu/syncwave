@@ -124,12 +124,8 @@ html.light .to-\[\#101625\] {
   --tw-gradient-to: #FFFFFF !important;
 }
 
-html.light .text-white:not(.syncwave-cyan-btn):not(.syncwave-gradient-btn):not(.bg-indigo-600):not(.bg-emerald-600\/80):not(.bg-indigo-600\/90):not(.bg-sky-500):not(.bg-rose-500):not(.bg-emerald-500):not(.bg-amber-500):not(.bg-indigo-500):not(.bg-black\/70):not(.from-violet-500):not(.from-indigo-500):not(.video-stage-surface *) {
+html.light .text-white:not(.syncwave-cyan-btn):not(.syncwave-gradient-btn):not(.bg-indigo-600):not(.bg-emerald-600\/80):not(.bg-indigo-600\/90):not(.video-stage-surface *) {
   color: #0F172A !important;
-}
-
-html.light .border-\[\#0A0F1C\] {
-  border-color: #FFFFFF !important;
 }
 
 html.light .text-slate-100,
