@@ -1,17 +1,23 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Lobby, type JoinSessionPayload } from './components/Lobby.tsx';
+import { getSavedSocialProfile, isPushPreferenceEnabled, subscribeToWebPush } from './lib/socialClient.ts';
 import { useTheme } from './lib/theme.ts';
 
 const WatchRoom = lazy(() => import('./components/WatchRoom.tsx'));
 
-function parseUrlInvite(): { roomId: string; secret: string } {
-  const params = new URLSearchParams(window.location.search);
-  const roomId = params.get('room') || '';
-  const hash = window.location.hash;
-  let secret = '';
-  if (hash.startsWith('#key=')) {
-    secret = decodeURIComponent(hash.slice(5));
+function extractKeyFromUrl(parsed: URL): string {
+  const queryKey = parsed.searchParams.get('key');
+  if (queryKey) return queryKey;
+  if (parsed.hash.startsWith('#key=')) {
+    return decodeURIComponent(parsed.hash.slice(5));
   }
+  return '';
+}
+
+function parseUrlInvite(): { roomId: string; secret: string } {
+  const parsed = new URL(window.location.href);
+  const roomId = parsed.searchParams.get('room') || '';
+  const secret = extractKeyFromUrl(parsed);
   return { roomId, secret };
 }
 
@@ -65,14 +71,19 @@ export function App() {
         try {
           const parsed = new URL(data.url, window.location.origin);
           const roomId = parsed.searchParams.get('room');
-          const key = parsed.searchParams.get('key') || undefined;
+          const key = extractKeyFromUrl(parsed) || undefined;
           if (roomId && sessionRef.current?.roomId === roomId) {
             return;
           }
           if (roomId) {
-            setSession({
+            const savedProfile = getSavedSocialProfile();
+            const name =
+              localStorage.getItem('syncwave:name') ||
+              savedProfile?.displayName ||
+              'Guest';
+            handleJoinRoom({
               roomId,
-              displayName: localStorage.getItem('syncwave:name') || 'Guest',
+              displayName: name,
               secret: key,
             });
           }
@@ -115,6 +126,17 @@ export function App() {
       }
     };
     document.addEventListener('visibilitychange', onVisUpdate);
+
+    // Ensure Web Push stays synced even if the app was launched straight into a room
+    const saved = getSavedSocialProfile();
+    if (
+      saved &&
+      isPushPreferenceEnabled() &&
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted'
+    ) {
+      void subscribeToWebPush(saved.userToken);
+    }
 
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);

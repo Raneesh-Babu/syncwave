@@ -859,6 +859,20 @@ app.post('/api/push/subscribe', async (req, res) => {
   res.json({ ok: true });
 });
 
+app.post('/api/push/unsubscribe', async (req, res) => {
+  const { userToken, endpoint } = req.body as {
+    userToken?: string;
+    endpoint?: string;
+  };
+  const me = socialStore.getUserByToken(userToken || '');
+  if (!me) {
+    res.status(401).json({ error: 'Register a username first.' });
+    return;
+  }
+  await socialStore.removePushSubscription(me.username, endpoint);
+  res.json({ ok: true });
+});
+
 // Serve static frontend in production
 if (IS_PROD) {
   const distDir = path.resolve(__dirname, '../dist');

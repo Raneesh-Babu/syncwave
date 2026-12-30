@@ -343,8 +343,40 @@ export async function subscribeToWebPush(userToken: string): Promise<{ ok: boole
       body: JSON.stringify({ userToken, subscription: sub.toJSON() }),
     });
     if (!saveRes.ok) return { ok: false, error: 'Failed to save push subscription.' };
+    localStorage.setItem('syncwave:pushEnabled', 'true');
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Push setup failed.' };
+  }
+}
+
+export function isPushPreferenceEnabled(): boolean {
+  try {
+    return localStorage.getItem('syncwave:pushEnabled') !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export async function unsubscribeFromWebPush(userToken: string): Promise<{ ok: boolean }> {
+  try {
+    localStorage.setItem('syncwave:pushEnabled', 'false');
+    let endpoint: string | undefined;
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.getRegistration('/sw.js');
+      const sub = await reg?.pushManager?.getSubscription();
+      if (sub) {
+        endpoint = sub.endpoint;
+        await sub.unsubscribe().catch(() => {});
+      }
+    }
+    await fetch('/api/push/unsubscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken, endpoint }),
+    }).catch(() => {});
+    return { ok: true };
+  } catch {
+    return { ok: false };
   }
 }

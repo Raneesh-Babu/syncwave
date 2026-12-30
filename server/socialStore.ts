@@ -821,6 +821,28 @@ class SocialStore {
     }
   }
 
+  async removePushSubscription(username: string, endpoint?: string): Promise<void> {
+    const key = username.toLowerCase();
+    const list = this.pushSubs.get(key);
+    if (!list?.length) return;
+    const toDelete = endpoint ? list.filter((s) => s.endpoint === endpoint) : list;
+    const remaining = endpoint ? list.filter((s) => s.endpoint !== endpoint) : [];
+    if (remaining.length > 0) {
+      this.pushSubs.set(key, remaining);
+    } else {
+      this.pushSubs.delete(key);
+    }
+    if (BASEROW_ENABLED && TABLE_PUSH) {
+      for (const sub of toDelete) {
+        if (sub.baserowId) {
+          void baserowFetch(`/api/database/rows/table/${TABLE_PUSH}/${sub.baserowId}/`, {
+            method: 'DELETE',
+          });
+        }
+      }
+    }
+  }
+
   async sendPushToUser(
     username: string,
     payload: { title: string; body: string; url?: string; tag?: string },
@@ -842,7 +864,7 @@ class SocialStore {
         try {
           await webpush.sendNotification(sub.subscription, json, {
             urgency: 'high',
-            TTL: 120,
+            TTL: 86400,
           });
         } catch (err: unknown) {
           const statusCode = (err as { statusCode?: number })?.statusCode;

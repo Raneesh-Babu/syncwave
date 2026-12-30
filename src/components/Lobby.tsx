@@ -60,8 +60,10 @@ import {
   generateAndBindRecoveryKey,
   getSavedRecoveryKey,
   getSavedSocialProfile,
+  isPushPreferenceEnabled,
   recoverAccountWithKey,
   subscribeToWebPush,
+  unsubscribeFromWebPush,
   type DecryptedDm,
   type SocialProfile,
 } from '../lib/socialClient.ts';
@@ -219,8 +221,12 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [showVersionHistory, setShowVersionHistory] = useState(false);
   const versionHoldTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [pushActive, setPushActive] = useState<boolean>(
-    () => typeof Notification !== 'undefined' && Notification.permission === 'granted',
+    () =>
+      typeof Notification !== 'undefined' &&
+      Notification.permission === 'granted' &&
+      isPushPreferenceEnabled(),
   );
+  const [pushToggling, setPushToggling] = useState(false);
   const [unreadDmMap, setUnreadDmMap] = useState<Record<string, number>>({});
   const [incomingInvite, setIncomingInvite] = useState<RoomInvitePayload | null>(null);
   const [incomingPing, setIncomingPing] = useState<{ fromUsername: string; fromDisplayName: string } | null>(null);
@@ -308,7 +314,11 @@ export const Lobby: React.FC<LobbyProps> = ({
       } catch {
         // ignore
       }
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      if (
+        isPushPreferenceEnabled() &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
         const pushRes = await subscribeToWebPush(socialProfile.userToken);
         if (pushRes.ok) setPushActive(true);
       }
@@ -756,16 +766,55 @@ export const Lobby: React.FC<LobbyProps> = ({
   }, [fetchLobbyData, activeNav]);
 
   useEffect(() => {
-    if (initialRoomId) {
-      fetch(`/api/rooms/${encodeURIComponent(initialRoomId)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((meta: { visibility?: RoomVisibility } | null) => {
-          if (meta?.visibility === 'private' && !initialSecret) {
+    if (!initialRoomId) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await fetch(`/api/rooms/${encodeURIComponent(initialRoomId)}`);
+        if (!r.ok || cancelled) return;
+        const meta = (await r.json()) as {
+          name?: string;
+          visibility?: RoomVisibility;
+          roomLocked?: boolean;
+        };
+        if (cancelled) return;
+        if (meta.roomLocked) {
+          setJoinError('This party is locked by the host.');
+          return;
+        }
+        if (meta.visibility === 'private' && !initialSecret) {
+          setJoinNeedsKey(true);
+          return;
+        }
+        if (meta.visibility === 'private' && initialSecret) {
+          const authVerifier = await deriveAuthVerifier(initialSecret.trim());
+          const verifyRes = await fetch(`/api/rooms/${encodeURIComponent(initialRoomId)}/verify`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ authVerifier }),
+          });
+          if (!verifyRes.ok || cancelled) {
             setJoinNeedsKey(true);
+            setJoinError('Incorrect passphrase or party key.');
+            return;
           }
-        })
-        .catch(() => {});
-    }
+        }
+        const cleanName =
+          displayName.trim() || socialProfile?.displayName || 'Guest';
+        recordRecentParty(initialRoomId, meta.name || initialRoomId);
+        onJoinRoom({
+          roomId: initialRoomId,
+          displayName: cleanName,
+          secret: meta.visibility === 'private' ? initialSecret.trim() : undefined,
+        });
+      } catch {
+        // fall back to manual join form
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialRoomId, initialSecret]);
 
   const handleJoinCodeChange = (val: string) => {
@@ -781,8 +830,11 @@ export const Lobby: React.FC<LobbyProps> = ({
         const extractedId = parsed.searchParams.get('room');
         if (extractedId) {
           setJoinCode(extractedId);
-          if (parsed.hash.startsWith('#key=')) {
-            setJoinSecret(decodeURIComponent(parsed.hash.slice(5)));
+          const extractedKey =
+            parsed.searchParams.get('key') ||
+            (parsed.hash.startsWith('#key=') ? decodeURIComponent(parsed.hash.slice(5)) : '');
+          if (extractedKey) {
+            setJoinSecret(extractedKey);
             setJoinNeedsKey(true);
           }
           return;
@@ -2143,6 +2195,65 @@ export const Lobby: React.FC<LobbyProps> = ({
                     </div>
                   </form>
                 )}
+              </div>
+
+              {/* Push Notifications ON/OFF Toggle */}
+              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/30 flex items-center justify-center text-[#00E5FF] shrink-0">
+                    <Bell className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="font-semibold text-white">Push Notifications</p>
+                    <p className="text-slate-400 mt-0.5 truncate">
+                      {typeof Notification !== 'undefined' && Notification.permission === 'denied'
+                        ? 'Blocked in browser settings'
+                        : !socialProfile
+                          ? 'Sign in with @username to enable'
+                          : pushActive
+                            ? 'Enabled — alerts arrive even when closed'
+                            : 'Off — alerts muted on this device'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushActive}
+                  disabled={!socialProfile || pushToggling}
+                  onClick={async () => {
+                    if (!socialProfile || pushToggling) return;
+                    setPushToggling(true);
+                    setSettingsAccountMsg(null);
+                    try {
+                      if (pushActive) {
+                        await unsubscribeFromWebPush(socialProfile.userToken);
+                        setPushActive(false);
+                        setSettingsAccountMsg('Push notifications turned off.');
+                      } else {
+                        const res = await subscribeToWebPush(socialProfile.userToken);
+                        if (res.ok) {
+                          setPushActive(true);
+                          setSettingsAccountMsg('Push notifications enabled!');
+                        } else {
+                          setSettingsAccountMsg(res.error || 'Could not enable push notifications.');
+                        }
+                      }
+                    } finally {
+                      setPushToggling(false);
+                    }
+                  }}
+                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-40 ${
+                    pushActive ? 'bg-emerald-500' : 'bg-slate-600'
+                  }`}
+                  title={pushActive ? 'Turn notifications off' : 'Turn notifications on'}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
+                      pushActive ? 'translate-x-5.5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
               </div>
 
               {/* Notification Thumbnail */}

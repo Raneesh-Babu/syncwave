@@ -7,6 +7,24 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.38',
+    date: '30/12/2026',
+    title: 'Push Notifications ON/OFF Toggle in Settings',
+    items: [
+      'Added a Push Notifications ON/OFF switch in Profile & Security Settings that unsubscribes both the browser PushManager and server/Baserow when turned off.',
+    ],
+  },
+  {
+    version: 'v3.37',
+    date: '30/12/2026',
+    title: 'Fix Closed-PWA Push Notifications & Invite Key Join',
+    items: [
+      'Fixed parseUrlInvite() and Lobby invite link parser to read ?key=... from notification URLs as well as #key=..., eliminating false "Invalid passphrase" errors.',
+      'Auto-verified and joined ?room=...&key=... links when opening SyncWave from the notification panel while the PWA was closed.',
+      'Hardened Service Worker push/notificationclick handling (syncwave-shell-v4), increased Web Push TTL to 24h, and synced push subscription on direct room launches.',
+    ],
+  },
+  {
     version: 'v3.36',
     date: '30/12/2026',
     title: 'Auth Tab White Text Fix & Recovery Key Paste Button',
