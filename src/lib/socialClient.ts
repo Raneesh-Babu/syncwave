@@ -12,6 +12,7 @@ export interface SocialProfile {
   username: string;
   displayName: string;
   userToken: string;
+  sessionId?: string;
   publicKeyJwk: JsonWebKey;
 }
 
@@ -107,6 +108,19 @@ export function clearSocialAccountLocal(): void {
   }
 }
 
+export async function logoutSocialAccount(userToken: string): Promise<void> {
+  try {
+    await fetch('/api/users/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userToken }),
+    });
+  } catch {
+    // ignore
+  }
+  clearSocialAccountLocal();
+}
+
 export async function claimUniqueUsername(
   username: string,
   displayName: string,
@@ -136,6 +150,7 @@ export async function claimUniqueUsername(
     username?: string;
     displayName?: string;
     publicKeyJwk?: JsonWebKey;
+    sessionId?: string;
     error?: string;
   };
   if (!res.ok || !data.username) {
@@ -145,6 +160,7 @@ export async function claimUniqueUsername(
     username: data.username,
     displayName: data.displayName || data.username,
     userToken,
+    sessionId: data.sessionId,
     publicKeyJwk: data.publicKeyJwk || publicKeyJwk,
   };
   saveSocialProfile(profile);
@@ -174,6 +190,7 @@ export async function recoverAccountWithKey(
     username?: string;
     displayName?: string;
     publicKeyJwk?: JsonWebKey;
+    sessionId?: string;
     error?: string;
   };
   if (!res.ok || !data.username) {
@@ -189,6 +206,7 @@ export async function recoverAccountWithKey(
     username: data.username,
     displayName: data.displayName || data.username,
     userToken,
+    sessionId: data.sessionId,
     publicKeyJwk: data.publicKeyJwk || publicKeyJwk,
   };
   saveSocialProfile(profile);

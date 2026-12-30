@@ -7,6 +7,66 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.45',
+    date: '30/12/2026',
+    title: 'Settings Log Out & Single-Device Login Enforcement',
+    items: [
+      'Added a Log Out button inside Security & Recovery in Settings (with Recovery Key reminder and Copy Key & Log Out option) that keeps your @username and friends on the server.',
+      'Enforced single-device login: blocks simultaneous login on a second device while active (409) and automatically signs out stale offline devices when a new device logs in.',
+    ],
+  },
+  {
+    version: 'v3.44',
+    date: '30/12/2026',
+    title: 'Minimal Notifications Header & Settings Theme Toggle',
+    items: [
+      'Replaced the large Notifications banner card with a minimal title + Clear button header.',
+      'Added Light / Dark Appearance toggle inside Settings (defaulting to Light Mode).',
+    ],
+  },
+  {
+    version: 'v3.43',
+    date: '30/12/2026',
+    title: 'Notifications Screen Between Nav Bars & Live Invite Modal',
+    items: [
+      'Placed the premium Notifications view directly between the top and bottom nav bars so navigation remains visible.',
+      'Restored live incoming party/chat invites as an instant centered popup modal while also keeping them listed in Notifications.',
+    ],
+  },
+  {
+    version: 'v3.42',
+    date: '30/12/2026',
+    title: 'Full-Screen Notifications & Invites View',
+    items: [
+      'Converted the Notifications & Invites modal into a full-screen app view with a sticky header, Clear All action, and centered empty state.',
+    ],
+  },
+  {
+    version: 'v3.41',
+    date: '30/12/2026',
+    title: 'Premium App-Model Settings Redesign',
+    items: [
+      'Redesigned Profile & Security Settings into a premium grouped app layout with a Profile Hero card, Identity & Handle section, Security & Recovery section, and App & Privacy list.',
+    ],
+  },
+  {
+    version: 'v3.40',
+    date: '30/12/2026',
+    title: 'PWA WebAPK PNG Icons & Link Capture',
+    items: [
+      'Generated 192x192 and 512x512 PNG icons and updated manifest.webmanifest with id, handle_links, and launch_handler for full WebAPK installability and in-app link capture.',
+    ],
+  },
+  {
+    version: 'v3.39',
+    date: '30/12/2026',
+    title: 'In-App Notifications & Invites Modal',
+    items: [
+      'Temporarily disabled Ping and Web Push / OS notification services and hid notification settings.',
+      'Added a unified In-App Notifications & Invites modal accessible from the top Bell icon and auto-opened on incoming party/chat invites.',
+    ],
+  },
+  {
     version: 'v3.38',
     date: '30/12/2026',
     title: 'Push Notifications ON/OFF Toggle in Settings',

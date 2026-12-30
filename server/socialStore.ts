@@ -7,6 +7,7 @@ export interface StoredUser {
   baserowId?: number;
   username: string; // lowercase unique handle
   userToken: string;
+  activeSessionId?: string;
   displayName: string;
   publicKeyJwk: PublicKeyJwk;
   notificationIcon?: string;
@@ -350,12 +351,16 @@ class SocialStore {
           },
         );
       }
+      if (!existingByToken.activeSessionId) {
+        existingByToken.activeSessionId = nanoid(24);
+      }
       return { ok: true, user: existingByToken };
     }
 
     const user: StoredUser = {
       username: cleanUsername,
       userToken: params.userToken,
+      activeSessionId: nanoid(24),
       displayName: params.displayName.trim().slice(0, 32) || cleanUsername,
       publicKeyJwk: params.publicKeyJwk || {},
       lastSeen: Date.now(),
@@ -613,9 +618,17 @@ class SocialStore {
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       return { ok: false, status: 403, error: 'Invalid username or recovery key.' };
     }
+    if (this.isOnline(user.username)) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'This @username is already logged in on another device. Log out from the other device first.',
+      };
+    }
     if (params.publicKeyJwk && Object.keys(params.publicKeyJwk).length > 0) {
       user.publicKeyJwk = params.publicKeyJwk;
     }
+    user.activeSessionId = nanoid(24);
     user.lastSeen = Date.now();
     if (BASEROW_ENABLED && user.baserowId) {
       void baserowFetch(
@@ -630,6 +643,24 @@ class SocialStore {
       );
     }
     return { ok: true, user };
+  }
+
+  validateSession(user: StoredUser, sessionId?: string): boolean {
+    if (!user.activeSessionId) {
+      if (sessionId) user.activeSessionId = sessionId;
+      return true;
+    }
+    if (!sessionId || user.activeSessionId !== sessionId) {
+      return false;
+    }
+    return true;
+  }
+
+  logoutUser(userToken: string): StoredUser | null {
+    const user = this.usersByToken.get(userToken);
+    if (!user) return null;
+    user.activeSessionId = undefined;
+    return user;
   }
 
   async rotateUserToken(oldUserToken: string, newUserToken: string): Promise<boolean> {
@@ -844,49 +875,11 @@ class SocialStore {
   }
 
   async sendPushToUser(
-    username: string,
-    payload: { title: string; body: string; url?: string; tag?: string },
+    _username: string,
+    _payload: { title: string; body: string; url?: string; tag?: string },
   ): Promise<void> {
-    const key = username.toLowerCase();
-    const list = this.pushSubs.get(key);
-    if (!list?.length) return;
-    const targetUser = this.usersByUsername.get(key);
-    const fullPayload = targetUser?.notificationIcon
-      ? { ...payload, icon: targetUser.notificationIcon, badge: targetUser.notificationIcon }
-      : payload;
-    let json = JSON.stringify(fullPayload);
-    if (json.length > 3600) {
-      json = JSON.stringify(payload);
-    }
-    const deadEndpoints = new Set<string>();
-    await Promise.all(
-      list.map(async (sub) => {
-        try {
-          await webpush.sendNotification(sub.subscription, json, {
-            urgency: 'high',
-            TTL: 86400,
-          });
-        } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode;
-          if (statusCode === 404 || statusCode === 410) {
-            deadEndpoints.add(sub.endpoint);
-            if (BASEROW_ENABLED && TABLE_PUSH && sub.baserowId) {
-              void baserowFetch(`/api/database/rows/table/${TABLE_PUSH}/${sub.baserowId}/`, {
-                method: 'DELETE',
-              });
-            }
-          } else {
-            console.warn('[Push] sendNotification failed for', key, statusCode || err);
-          }
-        }
-      }),
-    );
-    if (deadEndpoints.size > 0) {
-      this.pushSubs.set(
-        key,
-        list.filter((s) => !deadEndpoints.has(s.endpoint)),
-      );
-    }
+    // Web Push notifications temporarily disabled in favor of in-app modal alerts.
+    return;
   }
 }
 

@@ -1,9 +1,9 @@
-const CACHE_NAME = 'syncwave-shell-v4';
+const CACHE_NAME = 'syncwave-shell-v6';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/manifest.webmanifest', '/icon.svg'])).catch(() => {}),
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png'])).catch(() => {}),
   );
 });
 
@@ -39,62 +39,5 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(() => caches.match(event.request)),
-  );
-});
-
-self.addEventListener('push', (event) => {
-  let data = { title: 'SyncWave', body: 'New notification', url: '/', tag: 'syncwave', icon: '/icon.svg' };
-  try {
-    if (event.data) {
-      const parsed = event.data.json();
-      data = { ...data, ...parsed };
-    }
-  } catch {
-    if (event.data) data.body = event.data.text();
-  }
-
-  event.waitUntil(
-    (async () => {
-      let isForeground = false;
-      try {
-        const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-        isForeground = clients.some(
-          (c) => c.visibilityState === 'visible' && c.focused === true,
-        );
-      } catch {
-        isForeground = false;
-      }
-      if (isForeground) return;
-      return self.registration.showNotification(data.title, {
-        body: data.body,
-        icon: data.icon || '/icon.svg',
-        badge: '/icon.svg',
-        tag: data.tag || 'syncwave',
-        renotify: true,
-        data: { url: data.url || '/' },
-      });
-    })(),
-  );
-});
-
-self.addEventListener('notificationclick', (event) => {
-  event.notification.close();
-  const rawUrl = event.notification?.data?.url || '/';
-  const fullUrl = new URL(rawUrl, self.location.origin).href;
-
-  event.waitUntil(
-    (async () => {
-      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      for (const client of clients) {
-        if ('focus' in client) {
-          const focused = await client.focus().catch(() => client);
-          (focused || client).postMessage({ type: 'SYNCWAVE_NAVIGATE', url: rawUrl });
-          return;
-        }
-      }
-      if (self.clients.openWindow) {
-        return self.clients.openWindow(fullUrl);
-      }
-    })(),
   );
 });

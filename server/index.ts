@@ -588,6 +588,7 @@ app.post('/api/users/register', strictRoomLimiter, async (req, res) => {
     username: result.user.username,
     displayName: result.user.displayName,
     publicKeyJwk: result.user.publicKeyJwk,
+    sessionId: result.user.activeSessionId,
   });
 });
 
@@ -616,7 +617,32 @@ app.post('/api/users/recover', strictRoomLimiter, async (req, res) => {
     username: result.user.username,
     displayName: result.user.displayName,
     publicKeyJwk: result.user.publicKeyJwk,
+    sessionId: result.user.activeSessionId,
   });
+});
+
+app.post('/api/users/logout', (req, res) => {
+  const { userToken } = req.body as { userToken?: string };
+  const user = socialStore.logoutUser(userToken || '');
+  if (!user) {
+    res.status(401).json({ error: 'Not signed in.' });
+    return;
+  }
+  const sockets = onlineSocialSockets.get(user.username);
+  if (sockets) {
+    for (const sock of sockets) {
+      try {
+        sock.close(1000, 'Logged out');
+      } catch {
+        // ignore
+      }
+    }
+    onlineSocialSockets.delete(user.username);
+  }
+  if (socialStore.markOffline(user.username)) {
+    broadcastPresenceToFriends(user.username, false);
+  }
+  res.json({ ok: true });
 });
 
 app.post('/api/users/rotate-token', strictRoomLimiter, async (req, res) => {
@@ -640,8 +666,9 @@ app.get('/api/users/search', (req, res) => {
 
 app.get('/api/friends', (req, res) => {
   const userToken = typeof req.query.userToken === 'string' ? req.query.userToken : '';
+  const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined;
   const me = socialStore.getUserByToken(userToken);
-  if (!me) {
+  if (!me || (sessionId && !socialStore.validateSession(me, sessionId))) {
     res.status(401).json({ error: 'Register a username first.' });
     return;
   }
@@ -697,30 +724,8 @@ app.post('/api/users/display-name', async (req, res) => {
   res.json({ ok: true, displayName: updated.displayName });
 });
 
-app.post('/api/friends/ping', strictRoomLimiter, (req, res) => {
-  const { userToken, targetUsername } = req.body as { userToken?: string; targetUsername?: string };
-  const me = socialStore.getUserByToken(userToken || '');
-  if (!me) {
-    res.status(401).json({ error: 'Register a username first.' });
-    return;
-  }
-  const cleanTarget = (targetUsername || '').toLowerCase().trim().replace(/^@/, '');
-  if (!socialStore.areFriends(me.username, cleanTarget)) {
-    res.status(403).json({ error: 'You can only ping accepted friends.' });
-    return;
-  }
-  sendToSocialUser(cleanTarget, {
-    type: 'friend:ping',
-    fromUsername: me.username,
-    fromDisplayName: me.displayName,
-  });
-  void socialStore.sendPushToUser(cleanTarget, {
-    title: `${me.displayName} pinged you!`,
-    body: 'Tap to open Private Chat in SyncWave',
-    url: `/?chatWith=${encodeURIComponent(me.username)}`,
-    tag: `ping-${me.username}`,
-  });
-  res.json({ ok: true });
+app.post('/api/friends/ping', strictRoomLimiter, (_req, res) => {
+  res.status(410).json({ error: 'Ping feature is temporarily disabled.' });
 });
 
 app.post('/api/friends/unfriend', async (req, res) => {
@@ -1033,6 +1038,15 @@ wss.on('connection', (ws: WebSocket, req) => {
     if (msg.type === 'social:auth') {
       const user = socialStore.getUserByToken(msg.userToken);
       if (user && user.username === msg.username.toLowerCase().trim()) {
+        if (!socialStore.validateSession(user, msg.sessionId)) {
+          ws.send(
+            JSON.stringify({
+              type: 'social:kicked',
+              reason: 'This @username is logged in on another device.',
+            }),
+          );
+          return;
+        }
         socialUsername = user.username;
         if (currentPeer) {
           currentPeer.username = socialUsername;

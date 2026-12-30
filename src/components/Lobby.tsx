@@ -4,7 +4,6 @@ import {
   ArrowRight,
   Ban,
   Bell,
-  BellRing,
   Bookmark,
   Calendar,
   Check,
@@ -20,13 +19,16 @@ import {
   ImagePlus,
   KeyRound,
   Lock,
+  LogOut,
   MessageSquare,
+  Moon,
   Plus,
   Search,
   Send,
   Settings,
   Shield,
   Sparkles,
+  Sun,
   Trash2,
   User,
   UserMinus,
@@ -60,10 +62,8 @@ import {
   generateAndBindRecoveryKey,
   getSavedRecoveryKey,
   getSavedSocialProfile,
-  isPushPreferenceEnabled,
+  logoutSocialAccount,
   recoverAccountWithKey,
-  subscribeToWebPush,
-  unsubscribeFromWebPush,
   type DecryptedDm,
   type SocialProfile,
 } from '../lib/socialClient.ts';
@@ -91,7 +91,7 @@ interface LobbyProps {
   onJoinRoom: (payload: JoinSessionPayload) => void;
 }
 
-type NavTab = 'discover' | 'parties' | 'friends' | 'settings';
+type NavTab = 'discover' | 'parties' | 'friends' | 'notifications' | 'settings';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -105,7 +105,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   onDismissNotice,
   onJoinRoom,
 }) => {
-  useTheme();
+  const [theme, toggleTheme] = useTheme();
   const [activeNav, setActiveNav] = useState<NavTab>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('tab') === 'friends' || params.get('chatWith') ? 'friends' : 'discover';
@@ -202,8 +202,8 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [claimingUsername, setClaimingUsername] = useState(false);
   const [socialFriends, setSocialFriends] = useState<FriendEntry[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
-  const [notifThumb, setNotifThumb] = useState<string>(() => localStorage.getItem('syncwave:notifThumb') || '');
   const [settingsAccountMsg, setSettingsAccountMsg] = useState<string | null>(null);
+  const [confirmLogout, setConfirmLogout] = useState(false);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(() => getSavedRecoveryKey());
   const [showRecoveryKey, setShowRecoveryKey] = useState(false);
@@ -217,20 +217,11 @@ export const Lobby: React.FC<LobbyProps> = ({
     Array<{ username: string; displayName: string; online: boolean; lastSeen: number }>
   >([]);
   const [socialFeedback, setSocialFeedback] = useState<string | null>(null);
-  const [pushMsg, setPushMsg] = useState<string | null>(null);
   const [showVersionHistory, setShowVersionHistory] = useState(false);
   const versionHoldTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [pushActive, setPushActive] = useState<boolean>(
-    () =>
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted' &&
-      isPushPreferenceEnabled(),
-  );
-  const [pushToggling, setPushToggling] = useState(false);
   const [unreadDmMap, setUnreadDmMap] = useState<Record<string, number>>({});
-  const [incomingInvite, setIncomingInvite] = useState<RoomInvitePayload | null>(null);
-  const [incomingPing, setIncomingPing] = useState<{ fromUsername: string; fromDisplayName: string } | null>(null);
-  const [pingedCooldown, setPingedCooldown] = useState<Record<string, number>>({});
+  const [inAppInvites, setInAppInvites] = useState<RoomInvitePayload[]>([]);
+  const [incomingInviteModal, setIncomingInviteModal] = useState<RoomInvitePayload | null>(null);
   const [showWelcomeAuth, setShowWelcomeAuth] = useState<boolean>(
     () =>
       !getSavedSocialProfile() &&
@@ -246,7 +237,12 @@ export const Lobby: React.FC<LobbyProps> = ({
   const refreshSocialFriends = useCallback(async () => {
     if (!socialProfile) return;
     try {
-      const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+      const sessionQuery = socialProfile.sessionId
+        ? `&sessionId=${encodeURIComponent(socialProfile.sessionId)}`
+        : '';
+      const res = await fetch(
+        `/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}${sessionQuery}`,
+      );
       if (res.ok) {
         const data = (await res.json()) as { friends?: FriendEntry[]; blocked?: string[] };
         if (data.friends) setSocialFriends(data.friends);
@@ -278,7 +274,7 @@ export const Lobby: React.FC<LobbyProps> = ({
     const total =
       Object.values(unreadDmMap).reduce((a, b) => a + b, 0) +
       socialFriends.filter((f) => f.status === 'pending_in').length +
-      (incomingInvite ? 1 : 0);
+      inAppInvites.length;
     const nav = navigator as Navigator & {
       setAppBadge?: (count?: number) => Promise<void>;
       clearAppBadge?: () => Promise<void>;
@@ -288,7 +284,7 @@ export const Lobby: React.FC<LobbyProps> = ({
     } else if (total === 0) {
       void nav.clearAppBadge?.().catch(() => {});
     }
-  }, [unreadDmMap, socialFriends, incomingInvite]);
+  }, [unreadDmMap, socialFriends, inAppInvites.length]);
 
   useEffect(() => {
     if (!socialProfile) return;
@@ -314,21 +310,6 @@ export const Lobby: React.FC<LobbyProps> = ({
       } catch {
         // ignore
       }
-      if (
-        isPushPreferenceEnabled() &&
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted'
-      ) {
-        const pushRes = await subscribeToWebPush(socialProfile.userToken);
-        if (pushRes.ok) setPushActive(true);
-      }
-      if (notifThumb) {
-        void fetch('/api/users/notification-icon', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userToken: socialProfile.userToken, icon: notifThumb }),
-        });
-      }
       void refreshSocialFriends();
     })();
 
@@ -342,6 +323,7 @@ export const Lobby: React.FC<LobbyProps> = ({
           type: 'social:auth',
           userToken: socialProfile.userToken,
           username: socialProfile.username,
+          sessionId: socialProfile.sessionId,
         }),
       );
     };
@@ -349,6 +331,21 @@ export const Lobby: React.FC<LobbyProps> = ({
     ws.onmessage = async (event) => {
       try {
         const msg = JSON.parse(event.data as string) as ServerMessage;
+        if (msg.type === 'social:kicked') {
+          clearSocialAccountLocal();
+          sessionStorage.removeItem('syncwave:guestSkipped');
+          setSocialProfile(null);
+          setRecoveryKey(null);
+          setSocialFriends([]);
+          setBlockedUsers([]);
+          setInAppInvites([]);
+          setUnreadDmMap({});
+          setIncomingInviteModal(null);
+          setConfirmLogout(false);
+          setShowWelcomeAuth(true);
+          setSocialFeedback(msg.reason || 'Signed out because this account is active on another device.');
+          return;
+        }
         if (msg.type === 'friend:presence') {
           setSocialFriends((prev) =>
             prev.map((f) =>
@@ -359,17 +356,20 @@ export const Lobby: React.FC<LobbyProps> = ({
           playReceivePing();
           void refreshSocialFriends();
         } else if (msg.type === 'room:invite') {
-          setIncomingInvite(msg);
-          playReceivePing();
-        } else if (msg.type === 'friend:ping') {
-          setIncomingPing({
-            fromUsername: msg.fromUsername,
-            fromDisplayName: msg.fromDisplayName,
-          });
+          setInAppInvites((prev) => [
+            msg,
+            ...prev.filter((inv) => !(inv.roomId === msg.roomId && inv.fromUsername === msg.fromUsername)),
+          ]);
+          setIncomingInviteModal(msg);
           playReceivePing();
         } else if (msg.type === 'dm:receive') {
           const peerName = msg.fromUsername === socialProfile.username ? msg.toUsername : msg.fromUsername;
-          const res = await fetch(`/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}`);
+          const sessionQuery = socialProfile.sessionId
+        ? `&sessionId=${encodeURIComponent(socialProfile.sessionId)}`
+        : '';
+      const res = await fetch(
+        `/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}${sessionQuery}`,
+      );
           let list = socialFriends;
           if (res.ok) {
             const data = (await res.json()) as { friends?: FriendEntry[] };
@@ -493,6 +493,24 @@ export const Lobby: React.FC<LobbyProps> = ({
     });
     setSocialFeedback(block ? `Blocked @${targetUsername}.` : `Unblocked @${targetUsername}.`);
     void refreshSocialFriends();
+  };
+
+  const handleLogoutSocialAccount = async () => {
+    if (!socialProfile) return;
+    await logoutSocialAccount(socialProfile.userToken);
+    socialWsRef.current?.close();
+    socialWsRef.current = null;
+    sessionStorage.removeItem('syncwave:guestSkipped');
+    setSocialProfile(null);
+    setRecoveryKey(null);
+    setSocialFriends([]);
+    setBlockedUsers([]);
+    setInAppInvites([]);
+    setUnreadDmMap({});
+    setIncomingInviteModal(null);
+    setConfirmLogout(false);
+    setSettingsAccountMsg(null);
+    setShowWelcomeAuth(true);
   };
 
   const handleDeleteSocialAccount = async () => {
@@ -695,37 +713,6 @@ export const Lobby: React.FC<LobbyProps> = ({
       if (displayNameSyncTimerRef.current) clearTimeout(displayNameSyncTimerRef.current);
     };
   }, []);
-
-  const handlePingFriend = async (friend: FriendEntry) => {
-    if (!socialProfile) return;
-    const now = Date.now();
-    if ((pingedCooldown[friend.username] || 0) > now) return;
-    setPingedCooldown((prev) => ({ ...prev, [friend.username]: now + 5000 }));
-    setTimeout(() => {
-      setPingedCooldown((prev) => {
-        if (!prev[friend.username]) return prev;
-        const next = { ...prev };
-        delete next[friend.username];
-        return next;
-      });
-    }, 5000);
-    try {
-      const res = await fetch('/api/friends/ping', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userToken: socialProfile.userToken,
-          toUsername: friend.username,
-        }),
-      });
-      if (res.ok) {
-        setSocialFeedback(`Pinged ${friend.displayName}!`);
-        setTimeout(() => setSocialFeedback(null), 2500);
-      }
-    } catch {
-      // ignore
-    }
-  };
 
   const recordRecentParty = (id: string, name: string) => {
     const next = [{ id, name, at: Date.now() }, ...recentParties.filter((p) => p.id !== id)].slice(0, 10);
@@ -1078,17 +1065,33 @@ export const Lobby: React.FC<LobbyProps> = ({
             >
               <Search className="w-5 h-5" />
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveNav('parties')}
-              className="relative p-2 rounded-full hover:bg-white/10 text-slate-300 transition-colors"
-              aria-label="Scheduled notifications"
-            >
-              <Bell className="w-5 h-5" />
-              {scheduledParties.length > 0 && (
-                <span className="w-2 h-2 rounded-full bg-amber-400 absolute top-2 right-2" />
-              )}
-            </button>
+            {(() => {
+              const pendingRequestsCount = socialFriends.filter((f) => f.status === 'pending_in').length;
+              const unreadDmCount = Object.values(unreadDmMap).reduce((sum, n) => sum + (n || 0), 0);
+              const totalAlerts = inAppInvites.length + pendingRequestsCount + unreadDmCount;
+              return (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveNav((prev) => (prev === 'notifications' ? 'discover' : 'notifications'))
+                  }
+                  className={`relative p-2 rounded-full transition-colors ${
+                    activeNav === 'notifications'
+                      ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
+                      : 'hover:bg-white/10 text-slate-300'
+                  }`}
+                  aria-label="Notifications and invites"
+                  title="Notifications & Invites"
+                >
+                  <Bell className="w-5 h-5" />
+                  {totalAlerts > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
+                      {totalAlerts > 9 ? '9+' : totalAlerts}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
             <button
               type="button"
               onClick={() => setActiveNav('settings')}
@@ -1616,23 +1619,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                {socialProfile && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await subscribeToWebPush(socialProfile.userToken);
-                      if (res.ok) setPushActive(true);
-                      setPushMsg(res.ok ? 'Push notifications enabled!' : res.error || 'Push failed.');
-                    }}
-                    className={`px-3 py-1.5 rounded-xl border text-xs font-medium inline-flex items-center gap-1 ${
-                      pushActive
-                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
-                    }`}
-                  >
-                    <Bell className="w-3.5 h-3.5" /> {pushActive ? 'Push Active' : 'Push Alerts'}
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(true)}
@@ -1642,12 +1628,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                 </button>
               </div>
             </div>
-
-            {pushMsg && (
-              <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2">
-                {pushMsg}
-              </p>
-            )}
 
             {showRecoveryBanner && recoveryKey && (
               <div className="syncwave-card rounded-2xl p-3.5 border border-[#00E5FF]/35 space-y-2">
@@ -1890,15 +1870,6 @@ export const Lobby: React.FC<LobbyProps> = ({
                           <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
-                              onClick={() => void handlePingFriend(friend)}
-                              disabled={(pingedCooldown[friend.username] || 0) > Date.now()}
-                              className="p-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 disabled:opacity-40 transition-colors"
-                              title={`Ping ${friend.displayName}`}
-                            >
-                              <BellRing className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
                               onClick={() => void handleOpenFriendPrivateChat(friend)}
                               className="relative px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 text-xs font-semibold inline-flex items-center gap-1"
                             >
@@ -1967,36 +1938,74 @@ export const Lobby: React.FC<LobbyProps> = ({
         )}
 
         {activeNav === 'settings' && (
-          <section className="space-y-4 animate-tab-enter">
-            <h2 className="text-lg font-bold text-white">Profile &amp; Security Settings</h2>
-            <div className="syncwave-card rounded-2xl p-5 space-y-4">
+          <section className="space-y-5 animate-tab-enter">
+            {/* Premium Profile Hero Card */}
+            <div className="syncwave-hero-border rounded-3xl p-5 space-y-4 shadow-lg">
+              <div className="flex items-center gap-4">
+                <div className="relative w-14 h-14 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-xl font-extrabold text-white shadow-md shrink-0">
+                  {(displayName.trim()[0] || socialProfile?.username[0] || 'G').toUpperCase()}
+                  <span
+                    className={`absolute -bottom-1 -right-1 w-3.5 h-3.5 rounded-full border-2 border-white ${
+                      socialProfile ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-lg font-extrabold tracking-tight text-white truncate">
+                      {displayName.trim() || socialProfile?.displayName || 'Guest'}
+                    </h2>
+                    {socialProfile ? (
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
+                        Active today
+                      </span>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full bg-white/10 border border-white/15 text-[10px] font-semibold text-slate-300">
+                        Guest Session
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs font-mono text-[#00E5FF] mt-0.5 truncate">
+                    {socialProfile ? `@${socialProfile.username}` : 'No @username registered yet'}
+                  </p>
+                </div>
+              </div>
+
               <div>
-                <label className="block text-xs font-medium text-slate-300 mb-1.5">
-                  Your Display Name
+                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+                  Display Name
                 </label>
-                <div className="flex items-center gap-2 bg-[#0A0F1C] border border-white/10 rounded-xl px-3.5 py-2.5">
-                  <User className="w-4 h-4 text-slate-400" />
+                <div className="flex items-center gap-2.5 bg-white/80 border border-white/15 focus-within:border-[#00E5FF] rounded-2xl px-3.5 py-2.5 transition-colors">
+                  <User className="w-4 h-4 text-slate-400 shrink-0" />
                   <input
                     type="text"
                     value={displayName}
                     onChange={(e) => saveDisplayName(e.target.value)}
                     placeholder="Enter your nickname…"
                     maxLength={32}
-                    className="flex-1 bg-transparent text-sm text-white outline-none"
+                    className="flex-1 bg-transparent text-sm font-medium text-white outline-none"
                   />
                 </div>
               </div>
+            </div>
 
-              {/* Account & @username management */}
-              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs space-y-2.5">
-                <div className="flex items-center justify-between">
+            {/* Section 1: Identity & @username */}
+            <div className="space-y-2">
+              <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Identity &amp; Handle
+              </p>
+              <div className="syncwave-card rounded-3xl p-4 sm:p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
                   <div>
-                    <p className="font-semibold text-white">Account &amp; @username</p>
-                    <p className="text-slate-400 mt-0.5">
-                      {socialProfile ? `Current: @${socialProfile.username}` : 'Register a unique @username'}
+                    <p className="text-sm font-bold text-white">
+                      {socialProfile ? 'Change @username' : 'Claim Unique @username'}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Friends find and add you using this handle.
                     </p>
                   </div>
                 </div>
+
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
@@ -2027,36 +2036,60 @@ export const Lobby: React.FC<LobbyProps> = ({
                     onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
                     placeholder={socialProfile ? 'New @username…' : 'Choose @username…'}
                     maxLength={20}
-                    className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
+                    className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-2xl px-3.5 py-2.5 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
                   />
                   <button
                     type="submit"
                     disabled={claimingUsername || usernameInput.length < 3}
-                    className="px-3.5 py-2 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold shrink-0"
+                    className="px-4 py-2.5 rounded-2xl syncwave-cyan-btn disabled:opacity-40 text-xs font-bold shrink-0"
                   >
-                    {socialProfile ? 'Change' : 'Register'}
+                    {socialProfile ? 'Update' : 'Register'}
                   </button>
                 </form>
-                {usernameError && <p className="text-rose-400">{usernameError}</p>}
-                {settingsAccountMsg && <p className="text-emerald-300">{settingsAccountMsg}</p>}
+
+                {usernameError && (
+                  <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-xl px-3 py-2">
+                    {usernameError}
+                  </p>
+                )}
+                {settingsAccountMsg && (
+                  <p className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-2">
+                    {settingsAccountMsg}
+                  </p>
+                )}
+
                 <p className="text-[11px] text-slate-400 leading-relaxed">
                   {socialProfile
                     ? 'Active today • Accounts with no activity for 30 days are automatically deleted and their @username is released.'
                     : 'Inactivity policy: Registered @username accounts inactive for 30 days are automatically deleted.'}
                 </p>
+              </div>
+            </div>
+
+            {/* Section 2: Security & Recovery */}
+            <div className="space-y-2">
+              <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Security &amp; Recovery
+              </p>
+              <div className="syncwave-card rounded-3xl p-4 sm:p-5 space-y-4">
                 {socialProfile ? (
                   <>
-                    {/* High-Security Recovery Key (Masked + View + Copy) */}
-                    <div className="p-2.5 rounded-xl bg-[#0A0F1C] border border-white/10 space-y-2">
+                    <div className="space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-300">
-                          <KeyRound className="w-3.5 h-3.5 text-[#00E5FF]" />
-                          Recovery Key (Save to restore account)
+                        <span className="inline-flex items-center gap-2 text-xs font-bold text-white">
+                          <KeyRound className="w-4 h-4 text-[#00E5FF]" />
+                          Recovery Key
+                        </span>
+                        <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                          SHA-256 Protected
                         </span>
                       </div>
+                      <p className="text-[11px] text-slate-400">
+                        Save this key to restore @{socialProfile.username} if you reinstall SyncWave.
+                      </p>
                       {recoveryKey ? (
-                        <div className="flex items-center gap-2">
-                          <code className="flex-1 text-[11px] font-mono text-emerald-300 bg-white/[0.03] px-2.5 py-1.5 rounded-lg truncate">
+                        <div className="flex items-center gap-2 p-2 rounded-2xl bg-[#0A0F1C] border border-white/10">
+                          <code className="flex-1 text-[11px] font-mono text-emerald-300 px-2 py-1 truncate">
                             {showRecoveryKey
                               ? recoveryKey
                               : 'SWK-••••-••••-••••-••••-••••-••••-••••-••••'}
@@ -2064,7 +2097,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                           <button
                             type="button"
                             onClick={() => setShowRecoveryKey((v) => !v)}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300"
+                            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300"
                             title={showRecoveryKey ? 'Hide key' : 'View key'}
                           >
                             {showRecoveryKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
@@ -2080,7 +2113,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                                 // ignore
                               }
                             }}
-                            className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-[#00E5FF]"
+                            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-[#00E5FF]"
                             title="Copy recovery key"
                           >
                             {copiedRecoveryKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
@@ -2099,41 +2132,107 @@ export const Lobby: React.FC<LobbyProps> = ({
                               setUsernameError(res.error);
                             }
                           }}
-                          className="px-3 py-1.5 rounded-lg bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] text-[11px] font-semibold"
+                          className="px-3.5 py-2 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[#00E5FF] text-xs font-semibold"
                         >
                           Generate &amp; Link Recovery Key
                         </button>
                       )}
                     </div>
 
-                    <div className="pt-1">
-                    {!confirmDeleteAccount ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteAccount(true)}
-                        className="text-rose-400 hover:text-rose-300 text-[11px] font-semibold"
-                      >
-                        Delete @username Account
-                      </button>
-                    ) : (
-                      <div className="flex items-center gap-2">
-                        <span className="text-rose-300 text-[11px]">Delete permanently?</span>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteSocialAccount()}
-                          className="px-2.5 py-1 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold text-[11px]"
-                        >
-                          Yes, Delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteAccount(false)}
-                          className="px-2.5 py-1 rounded-lg bg-white/5 text-slate-300 text-[11px]"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    )}
+                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+                      {!confirmLogout ? (
+                        <>
+                          <div>
+                            <p className="text-xs font-semibold text-white">Log Out</p>
+                            <p className="text-[11px] text-slate-400">
+                              Sign out on this device (keeps @{socialProfile.username})
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmLogout(true)}
+                            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                          >
+                            <LogOut className="w-3.5 h-3.5" /> Log Out
+                          </button>
+                        </>
+                      ) : (
+                        <div className="w-full space-y-2">
+                          <p className="text-[11px] text-amber-300 font-medium">
+                            Save your SWK-... Recovery Key before logging out so you can log back in.
+                          </p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {recoveryKey && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await navigator.clipboard.writeText(recoveryKey);
+                                  } catch {
+                                    // ignore
+                                  }
+                                  void handleLogoutSocialAccount();
+                                }}
+                                className="px-3 py-1.5 rounded-xl syncwave-cyan-btn text-xs font-bold"
+                              >
+                                Copy Key &amp; Log Out
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleLogoutSocialAccount()}
+                              className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold"
+                            >
+                              Log Out
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmLogout(false)}
+                              className="px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 text-xs"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+                      {!confirmDeleteAccount ? (
+                        <>
+                          <div>
+                            <p className="text-xs font-semibold text-white">Delete Account</p>
+                            <p className="text-[11px] text-slate-400">Release @{socialProfile.username} permanently</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteAccount(true)}
+                            className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 text-xs font-semibold shrink-0"
+                          >
+                            Delete
+                          </button>
+                        </>
+                      ) : (
+                        <div className="w-full flex items-center justify-between gap-2">
+                          <span className="text-rose-300 text-xs font-semibold">Delete @{socialProfile.username}?</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleDeleteSocialAccount()}
+                              className="px-3 py-1.5 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 font-semibold text-xs"
+                            >
+                              Yes, Delete
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteAccount(false)}
+                              className="px-3 py-1.5 rounded-xl bg-white/5 text-slate-300 text-xs"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -2160,11 +2259,14 @@ export const Lobby: React.FC<LobbyProps> = ({
                         setRecovering(false);
                       }
                     }}
-                    className="pt-2 border-t border-white/10 space-y-2"
+                    className="space-y-2.5"
                   >
-                    <p className="text-[11px] font-semibold text-slate-300">
-                      Reinstalled? Recover existing @username
-                    </p>
+                    <div>
+                      <p className="text-xs font-bold text-white">Reinstalled? Recover Account</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Enter your @username and saved SWK-... recovery key.
+                      </p>
+                    </div>
                     <input
                       type="text"
                       value={recoverUsernameInput}
@@ -2174,7 +2276,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                       placeholder="@username"
                       maxLength={20}
                       required
-                      className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
+                      className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-2xl px-3.5 py-2.5 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
                     />
                     <div className="flex gap-2">
                       <input
@@ -2183,12 +2285,12 @@ export const Lobby: React.FC<LobbyProps> = ({
                         onChange={(e) => setRecoverKeyInput(e.target.value)}
                         placeholder="Recovery Key (SWK-...)"
                         required
-                        className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
+                        className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-2xl px-3.5 py-2.5 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
                       />
                       <button
                         type="submit"
                         disabled={recovering || recoverUsernameInput.length < 3 || !recoverKeyInput.trim()}
-                        className="px-3.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 disabled:opacity-40 text-xs font-semibold shrink-0"
+                        className="px-4 py-2.5 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 disabled:opacity-40 text-xs font-bold shrink-0"
                       >
                         {recovering ? 'Recovering…' : 'Recover'}
                       </button>
@@ -2196,200 +2298,309 @@ export const Lobby: React.FC<LobbyProps> = ({
                   </form>
                 )}
               </div>
+            </div>
 
-              {/* Push Notifications ON/OFF Toggle */}
-              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/30 flex items-center justify-center text-[#00E5FF] shrink-0">
-                    <Bell className="w-4 h-4" />
+            {/* Section 3: App & Privacy */}
+            <div className="space-y-2">
+              <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                App &amp; Privacy
+              </p>
+              <div className="syncwave-card rounded-3xl divide-y divide-white/10 overflow-hidden">
+                <div className="p-4 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-violet-300 shrink-0">
+                      {theme === 'light' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-white">Appearance</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {theme === 'light' ? 'Light Mode' : 'Dark Mode'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={toggleTheme}
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-bold text-white inline-flex items-center gap-1.5 shrink-0"
+                  >
+                    {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+                    {theme === 'light' ? 'Dark' : 'Light'}
+                  </button>
+                </div>
+
+                <div className="p-4 flex items-center gap-3 text-xs">
+                  <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                    <Shield className="w-4 h-4" />
                   </div>
                   <div className="min-w-0">
-                    <p className="font-semibold text-white">Push Notifications</p>
-                    <p className="text-slate-400 mt-0.5 truncate">
-                      {typeof Notification !== 'undefined' && Notification.permission === 'denied'
-                        ? 'Blocked in browser settings'
-                        : !socialProfile
-                          ? 'Sign in with @username to enable'
-                          : pushActive
-                            ? 'Enabled — alerts arrive even when closed'
-                            : 'Off — alerts muted on this device'}
+                    <p className="font-bold text-white">End-to-End Encrypted</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Private party keys stay on your device and never reach the server.
                     </p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={pushActive}
-                  disabled={!socialProfile || pushToggling}
-                  onClick={async () => {
-                    if (!socialProfile || pushToggling) return;
-                    setPushToggling(true);
-                    setSettingsAccountMsg(null);
-                    try {
-                      if (pushActive) {
-                        await unsubscribeFromWebPush(socialProfile.userToken);
-                        setPushActive(false);
-                        setSettingsAccountMsg('Push notifications turned off.');
-                      } else {
-                        const res = await subscribeToWebPush(socialProfile.userToken);
-                        if (res.ok) {
-                          setPushActive(true);
-                          setSettingsAccountMsg('Push notifications enabled!');
-                        } else {
-                          setSettingsAccountMsg(res.error || 'Could not enable push notifications.');
-                        }
-                      }
-                    } finally {
-                      setPushToggling(false);
-                    }
-                  }}
-                  className={`relative w-11 h-6 rounded-full transition-colors shrink-0 disabled:opacity-40 ${
-                    pushActive ? 'bg-emerald-500' : 'bg-slate-600'
-                  }`}
-                  title={pushActive ? 'Turn notifications off' : 'Turn notifications on'}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full bg-white shadow-sm transition-transform ${
-                      pushActive ? 'translate-x-5.5' : 'translate-x-0.5'
-                    }`}
-                  />
-                </button>
-              </div>
 
-              {/* Notification Thumbnail */}
-              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={notifThumb || '/icon.svg'}
-                    alt="Notification Thumbnail"
-                    className="w-10 h-10 rounded-xl object-cover border border-white/15 bg-black/30 shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <p className="font-semibold text-white">Notification Thumbnail</p>
-                    <p className="text-slate-400 mt-0.5 truncate">Custom icon shown on push alerts</p>
+                <div className="p-4 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#00E5FF]/15 border border-[#00E5FF]/30 flex items-center justify-center text-[#00E5FF] shrink-0">
+                      <Download className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-white">SyncWave App (PWA)</p>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {isInstalled
+                          ? 'Installed on this device'
+                          : installPrompt
+                            ? 'Ready to install for full-screen mode'
+                            : 'Use Chrome menu → Install App or Safari Share → Add to Home Screen'}
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <label className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white cursor-pointer">
-                    Upload
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        if (!file) return;
-                        try {
-                          const dataUrl = await compressImageToDataUrl(file, 48, 0.65);
-                          setNotifThumb(dataUrl);
-                          localStorage.setItem('syncwave:notifThumb', dataUrl);
-                          if (socialProfile) {
-                            await fetch('/api/users/notification-icon', {
-                              method: 'POST',
-                              headers: { 'Content-Type': 'application/json' },
-                              body: JSON.stringify({ userToken: socialProfile.userToken, icon: dataUrl }),
-                            });
-                          }
-                        } catch {
-                          // ignore
-                        }
-                        e.target.value = '';
-                      }}
-                    />
-                  </label>
-                  {notifThumb && (
+                  {installPrompt && !isInstalled && (
                     <button
                       type="button"
-                      onClick={() => {
-                        setNotifThumb('');
-                        localStorage.removeItem('syncwave:notifThumb');
-                        if (socialProfile) {
-                          void fetch('/api/users/notification-icon', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ userToken: socialProfile.userToken, icon: '/icon.svg' }),
-                          });
-                        }
-                      }}
-                      className="p-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300"
-                      title="Reset to default"
+                      onClick={handleInstallApp}
+                      className="px-3.5 py-2 rounded-xl syncwave-cyan-btn font-bold text-xs inline-flex items-center gap-1.5 shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Download className="w-3.5 h-3.5" /> Install
                     </button>
                   )}
                 </div>
-              </div>
-              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-200 flex items-start gap-2.5">
-                <Shield className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold">Private &amp; Encrypted</p>
-                  <p className="text-emerald-300/80 mt-0.5">
-                    Private party keys stay on your device and are never shared with the server.
-                  </p>
-                </div>
-              </div>
 
-              <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3">
-                <div>
-                  <p className="font-semibold text-white">Install SyncWave App (PWA)</p>
-                  <p className="text-slate-400 mt-0.5">
-                    {isInstalled
-                      ? 'Already installed on this device.'
-                      : installPrompt
-                        ? 'Install for full-screen app experience.'
-                        : 'On iOS/Safari tap Share → Add to Home Screen, or use Chrome menu → Install App.'}
-                  </p>
-                </div>
-                {installPrompt && !isInstalled && (
-                  <button
-                    type="button"
-                    onClick={handleInstallApp}
-                    className="px-3 py-2 rounded-xl syncwave-cyan-btn font-semibold text-xs inline-flex items-center gap-1.5 shrink-0"
-                  >
-                    <Download className="w-3.5 h-3.5" /> Install
-                  </button>
-                )}
-              </div>
-
-              <div
-                onTouchStart={() => {
-                  versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
-                }}
-                onTouchEnd={() => {
-                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
-                }}
-                onTouchMove={() => {
-                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
-                }}
-                onMouseDown={() => {
-                  versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
-                }}
-                onMouseUp={() => {
-                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
-                }}
-                onMouseLeave={() => {
-                  if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
-                }}
-                onContextMenu={(e) => e.preventDefault()}
-                title="Long-press to view update history"
-                className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 text-xs flex items-center justify-between gap-3 select-none cursor-pointer"
-              >
-                <div className="flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-[#00E5FF]" />
-                  <div>
-                    <span className="font-semibold text-white">SyncWave</span>
-                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-                      Updated: {typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : 'dev'}
-                    </p>
+                <div
+                  onClick={() => setShowVersionHistory(true)}
+                  onTouchStart={() => {
+                    versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
+                  }}
+                  onTouchEnd={() => {
+                    if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                  }}
+                  onTouchMove={() => {
+                    if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                  }}
+                  onMouseDown={() => {
+                    versionHoldTimerRef.current = setTimeout(() => setShowVersionHistory(true), 450);
+                  }}
+                  onMouseUp={() => {
+                    if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                  }}
+                  onMouseLeave={() => {
+                    if (versionHoldTimerRef.current) clearTimeout(versionHoldTimerRef.current);
+                  }}
+                  onContextMenu={(e) => e.preventDefault()}
+                  title="Tap or long-press to view update history"
+                  className="p-4 flex items-center justify-between gap-3 text-xs select-none cursor-pointer hover:bg-white/[0.03] transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img src="/icon.svg" alt="SyncWave" className="w-9 h-9 rounded-xl shrink-0" />
+                    <div>
+                      <p className="font-bold text-white">SyncWave Build &amp; Changelog</p>
+                      <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                        Updated: {typeof __APP_BUILD_TIME__ !== 'undefined' ? __APP_BUILD_TIME__ : 'dev'}
+                      </p>
+                    </div>
                   </div>
+                  <span className="font-mono text-[11px] px-2.5 py-1 rounded-full bg-white/5 border border-white/10 text-[#00E5FF] shrink-0">
+                    {typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
+                  </span>
                 </div>
-                <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-white/5 border border-white/10 text-[#00E5FF] shrink-0">
-                  {typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev'}
-                </span>
               </div>
             </div>
           </section>
         )}
+
+        {activeNav === 'notifications' && (() => {
+          const pendingRequests = socialFriends.filter((f) => f.status === 'pending_in');
+          const unreadFriends = socialFriends.filter(
+            (f) => f.status === 'accepted' && (unreadDmMap[f.username] || 0) > 0,
+          );
+          const hasAny = inAppInvites.length > 0 || pendingRequests.length > 0 || unreadFriends.length > 0;
+          const totalCount =
+            inAppInvites.length +
+            pendingRequests.length +
+            unreadFriends.reduce((sum, f) => sum + (unreadDmMap[f.username] || 0), 0);
+          return (
+            <section className="space-y-4 animate-tab-enter">
+              <div className="flex items-center justify-between gap-3 px-1">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-lg font-bold text-white">Notifications</h2>
+                  {totalCount > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#00E5FF]/15 border border-[#00E5FF]/35 text-[10px] font-bold text-[#00E5FF]">
+                      {totalCount}
+                    </span>
+                  )}
+                </div>
+                {inAppInvites.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setInAppInvites([])}
+                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-slate-300"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              {!hasAny ? (
+                <div className="syncwave-card rounded-3xl py-14 px-6 text-center space-y-2.5">
+                  <div className="w-14 h-14 rounded-2xl bg-[#00E5FF]/10 border border-[#00E5FF]/25 flex items-center justify-center text-[#00E5FF] mx-auto">
+                    <Bell className="w-6 h-6" />
+                  </div>
+                  <p className="text-sm font-bold text-white">You&apos;re all caught up</p>
+                  <p className="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
+                    Incoming party invites will pop up automatically, and all requests or unread messages appear here.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  {inAppInvites.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Party &amp; Chat Invites
+                      </p>
+                      <div className="space-y-2.5">
+                        {inAppInvites.map((inv) => (
+                          <div
+                            key={`${inv.roomId}-${inv.fromUsername}`}
+                            className="syncwave-card rounded-3xl p-4 border border-[#00E5FF]/35 space-y-3"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-sm font-bold text-white shrink-0">
+                                  {(inv.fromDisplayName[0] || 'P').toUpperCase()}
+                                </div>
+                                <div className="min-w-0">
+                                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                                    {inv.chatOnly ? 'Private Chat Invite' : 'Direct Party Invite'}
+                                  </span>
+                                  <p className="text-xs text-white mt-0.5">
+                                    <strong>{inv.fromDisplayName}</strong> invited you to{' '}
+                                    <strong>{inv.roomName}</strong>
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInAppInvites((prev) =>
+                                    prev.filter(
+                                      (x) => !(x.roomId === inv.roomId && x.fromUsername === inv.fromUsername),
+                                    ),
+                                  );
+                                  onJoinRoom({
+                                    roomId: inv.roomId,
+                                    displayName: displayName.trim() || socialProfile?.displayName || 'Guest',
+                                    secret: inv.secret,
+                                    chatWith: inv.fromUsername,
+                                  });
+                                }}
+                                className="flex-1 py-2.5 rounded-2xl syncwave-cyan-btn text-xs font-bold"
+                              >
+                                Join Now
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setInAppInvites((prev) =>
+                                    prev.filter(
+                                      (x) => !(x.roomId === inv.roomId && x.fromUsername === inv.fromUsername),
+                                    ),
+                                  )
+                                }
+                                className="px-4 py-2.5 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {pendingRequests.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Friend Requests
+                      </p>
+                      <div className="syncwave-card rounded-3xl divide-y divide-white/10 overflow-hidden">
+                        {pendingRequests.map((req) => (
+                          <div
+                            key={`req-${req.username}`}
+                            className="p-4 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-2xl bg-violet-500/15 border border-violet-500/30 flex items-center justify-center text-sm font-bold text-violet-300 shrink-0">
+                                {(req.displayName[0] || req.username[0] || 'U').toUpperCase()}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-white truncate">{req.displayName}</p>
+                                <p className="text-[11px] font-mono text-slate-400">@{req.username}</p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleRespondFriend(req.username, true)}
+                                className="px-3.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
+                              >
+                                Accept
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRespondFriend(req.username, false)}
+                                className="px-3 py-2 rounded-xl bg-white/5 text-slate-300 text-xs font-semibold"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {unreadFriends.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        Unread Messages
+                      </p>
+                      <div className="syncwave-card rounded-3xl divide-y divide-white/10 overflow-hidden">
+                        {unreadFriends.map((friend) => (
+                          <div
+                            key={`dm-${friend.username}`}
+                            className="p-4 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-sm font-bold text-emerald-300 shrink-0">
+                                {(friend.displayName[0] || friend.username[0] || 'F').toUpperCase()}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-white truncate">{friend.displayName}</p>
+                                <p className="text-[11px] text-emerald-300 font-semibold">
+                                  {unreadDmMap[friend.username]} unread message{unreadDmMap[friend.username] > 1 ? 's' : ''}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleOpenFriendPrivateChat(friend)}
+                              className="px-3.5 py-2 rounded-xl syncwave-cyan-btn text-xs font-bold shrink-0"
+                            >
+                              Open Chat
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          );
+        })()}
       </main>
 
       {/* Bottom Navigation Bar */}
@@ -2815,100 +3026,67 @@ export const Lobby: React.FC<LobbyProps> = ({
         </div>
       )}
 
-      {/* Incoming Friend Room Invite Toast */}
-      {incomingInvite && (
-        <div className="fixed top-4 right-4 z-50 w-80 syncwave-card rounded-2xl p-4 border border-[#00E5FF]/40 shadow-2xl space-y-2.5 animate-modal-pop">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs font-bold text-[#00E5FF]">Direct Room Invite</p>
-              <p className="text-xs text-white mt-0.5">
-                <strong>{incomingInvite.fromDisplayName}</strong> invited you to{' '}
-                <strong>{incomingInvite.roomName}</strong>
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIncomingInvite(null)}
-              className="p-1 text-slate-400 hover:text-white"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const inv = incomingInvite;
-                setIncomingInvite(null);
-                onJoinRoom({
-                  roomId: inv.roomId,
-                  displayName: displayName.trim() || socialProfile?.displayName || 'Guest',
-                  secret: inv.secret,
-                  chatWith: inv.fromUsername,
-                });
-              }}
-              className="flex-1 py-2 rounded-xl syncwave-cyan-btn text-xs font-semibold"
-            >
-              Join Now
-            </button>
-            <button
-              type="button"
-              onClick={() => setIncomingInvite(null)}
-              className="px-3 py-2 rounded-xl bg-white/5 text-xs text-slate-300"
-            >
-              Dismiss
-            </button>
-          </div>
-        </div>
-      )}
-      {incomingPing && (
-        <div className="fixed top-16 right-4 z-50 w-80 syncwave-card rounded-2xl p-4 border border-amber-400/50 shadow-2xl space-y-3 animate-fade-in">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0 animate-ping-ring">
-                <BellRing className="w-4 h-4" />
+      {/* Live Incoming Invite Modal */}
+      {incomingInviteModal && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                    {incomingInviteModal.chatOnly ? 'Private Chat Invite' : 'Party Invite'}
+                  </span>
+                  <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                    {incomingInviteModal.roomName}
+                  </h3>
+                </div>
               </div>
-              <div>
-                <p className="text-[11px] uppercase tracking-wider text-amber-300 font-semibold">
-                  Friend Ping
-                </p>
-                <p className="text-sm font-bold text-white">
-                  {incomingPing.fromDisplayName} pinged you!
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => setIncomingInviteModal(null)}
+                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+                aria-label="Dismiss invite"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setIncomingPing(null)}
-              className="text-slate-400 hover:text-white"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const targetUsername = incomingPing.fromUsername;
-                setIncomingPing(null);
-                const friendObj = socialFriends.find((f) => f.username === targetUsername);
-                if (friendObj) {
-                  void handleOpenFriendPrivateChat(friendObj);
-                } else {
-                  setActiveNav('friends');
-                }
-              }}
-              className="flex-1 py-2 rounded-xl syncwave-cyan-btn text-xs font-semibold"
-            >
-              Open Chat
-            </button>
-            <button
-              type="button"
-              onClick={() => setIncomingPing(null)}
-              className="px-3 py-2 rounded-xl bg-white/5 text-xs text-slate-300"
-            >
-              Dismiss
-            </button>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              <strong>{incomingInviteModal.fromDisplayName}</strong> invited you to join{' '}
+              {incomingInviteModal.chatOnly ? 'a private encrypted chat.' : 'this watch party.'}
+            </p>
+
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const inv = incomingInviteModal;
+                  setIncomingInviteModal(null);
+                  setInAppInvites((prev) =>
+                    prev.filter((x) => !(x.roomId === inv.roomId && x.fromUsername === inv.fromUsername)),
+                  );
+                  onJoinRoom({
+                    roomId: inv.roomId,
+                    displayName: displayName.trim() || socialProfile?.displayName || 'Guest',
+                    secret: inv.secret,
+                    chatWith: inv.fromUsername,
+                  });
+                }}
+                className="flex-1 py-3 rounded-2xl syncwave-cyan-btn text-xs font-bold"
+              >
+                Join Now
+              </button>
+              <button
+                type="button"
+                onClick={() => setIncomingInviteModal(null)}
+                className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+              >
+                Later
+              </button>
+            </div>
           </div>
         </div>
       )}

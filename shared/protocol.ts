@@ -283,6 +283,7 @@ export type ClientMessage =
       type: 'social:auth';
       userToken: string;
       username: string;
+      sessionId?: string;
     }
   | {
       type: 'dm:send';
@@ -438,6 +439,10 @@ export type ServerMessage =
       type: 'friend:ping';
       fromUsername: string;
       fromDisplayName: string;
+    }
+  | {
+      type: 'social:kicked';
+      reason: string;
     }
   | {
       type: 'room:renamed';
