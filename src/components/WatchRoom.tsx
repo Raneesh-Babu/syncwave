@@ -470,6 +470,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 type: 'social:auth',
                 userToken: social.userToken,
                 username: social.username,
+                sessionId: social.sessionId,
               } satisfies ClientMessage),
             );
           }

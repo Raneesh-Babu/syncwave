@@ -1138,7 +1138,13 @@ wss.on('connection', (ws: WebSocket, req) => {
         return;
       }
 
-      if (!roomManager.verifyRoomAccess(room.id, msg.authVerifier)) {
+      const isAuthorizedFriendMember = Boolean(
+        socialUsername &&
+          room.participantUsernames?.includes(socialUsername) &&
+          socialStore.areFriends(room.participantUsernames[0], room.participantUsernames[1]),
+      );
+
+      if (!isAuthorizedFriendMember && !roomManager.verifyRoomAccess(room.id, msg.authVerifier)) {
         ws.send(JSON.stringify({ type: 'room:error', code: 'UNAUTHORIZED', message: 'Invalid passphrase or party key.' }));
         return;
       }

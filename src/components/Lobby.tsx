@@ -542,26 +542,45 @@ export const Lobby: React.FC<LobbyProps> = ({
 
   const handleOpenFriendPrivateChat = useCallback(async (friend: FriendEntry) => {
     if (!socialProfile) return;
-    if (!friend.publicKeyJwk?.x || !friend.publicKeyJwk?.y) {
-      setSocialFeedback(`@${friend.username} needs to open SyncWave once to sync their encryption key.`);
+    let targetFriend = friend;
+    try {
+      const sessionQuery = socialProfile.sessionId
+        ? `&sessionId=${encodeURIComponent(socialProfile.sessionId)}`
+        : '';
+      const freshRes = await fetch(
+        `/api/friends?userToken=${encodeURIComponent(socialProfile.userToken)}${sessionQuery}`,
+      );
+      if (freshRes.ok) {
+        const freshData = (await freshRes.json()) as { friends?: FriendEntry[] };
+        if (freshData.friends) {
+          setSocialFriends(freshData.friends);
+          const found = freshData.friends.find((f) => f.username === friend.username);
+          if (found) targetFriend = found;
+        }
+      }
+    } catch {
+      // fall back to cached friend entry
+    }
+    if (!targetFriend.publicKeyJwk?.x || !targetFriend.publicKeyJwk?.y) {
+      setSocialFeedback(`@${targetFriend.username} needs to open SyncWave once to sync their encryption key.`);
       return;
     }
     setUnreadDmMap((prev) => {
-      if (!prev[friend.username]) return prev;
+      if (!prev[targetFriend.username]) return prev;
       const next = { ...prev };
-      delete next[friend.username];
+      delete next[targetFriend.username];
       return next;
     });
     try {
       const { privateKey } = await getOrCreateIdentityKeyPair();
-      const secret = await deriveFriendRoomSecret(privateKey, friend.publicKeyJwk);
+      const secret = await deriveFriendRoomSecret(privateKey, targetFriend.publicKeyJwk);
       const authVerifier = await deriveAuthVerifier(secret);
       const res = await fetch('/api/friends/chat-room', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           userToken: socialProfile.userToken,
-          friendUsername: friend.username,
+          friendUsername: targetFriend.username,
           authVerifier,
         }),
       });

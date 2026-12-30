@@ -212,6 +212,9 @@ export class RoomManager {
       if (params.participantUsernames && !existing.participantUsernames) {
         existing.participantUsernames = params.participantUsernames;
       }
+      if (existing.peers.size === 0 && params.authVerifier) {
+        existing.authVerifierHash = hashVerifierForStorage(params.authVerifier);
+      }
       return existing;
     }
 

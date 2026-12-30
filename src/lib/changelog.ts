@@ -7,6 +7,15 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.46',
+    date: '30/12/2026',
+    title: 'Fix Private Chat "Invalid passphrase" & Session Key Sync',
+    items: [
+      'Passed sessionId in WatchRoom social:auth so friend room authentication succeeds alongside single-device sessions.',
+      'Refreshed friend publicKeyJwk before opening Private Chat, updated empty CHAT- room verifiers on re-entry, and authorized verified friend members in room:join.',
+    ],
+  },
+  {
     version: 'v3.45',
     date: '30/12/2026',
     title: 'Settings Log Out & Single-Device Login Enforcement',
