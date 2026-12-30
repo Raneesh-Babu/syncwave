@@ -127,6 +127,82 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true, serverTime: Date.now() });
 });
 
+// Public Google Drive folder playlist parser
+app.get('/api/gdrive-folder/:folderId', async (req, res) => {
+  const folderId = String(req.params.folderId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{10,64}$/.test(folderId)) {
+    res.status(400).json({ error: 'Invalid Google Drive folder ID.' });
+    return;
+  }
+
+  try {
+    const viewUrl = `https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(folderId)}#list`;
+    const response = await fetch(viewUrl, {
+      signal: AbortSignal.timeout(7000),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; SyncWave/1.0)',
+        Accept: 'text/html',
+      },
+    });
+    if (!response.ok) {
+      res.status(502).json({ error: 'Could not read Google Drive folder (make sure sharing is "Anyone with the link").' });
+      return;
+    }
+    const html = await response.text();
+    const items: Array<{ id: string; title: string; sourceType: 'gdrive'; sourceUrl: string }> = [];
+    const seen = new Set<string>();
+
+    // Match embeddedfolderview entry rows: <a href="https://drive.google.com/file/d/<ID>/view..." ...><div class="flip-entry-title">Title</div>
+    const entryRegex = /href="https:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,64})\/[^"]*"[^>]*>[\s\S]*?<div[^>]*class="flip-entry-title"[^>]*>([^<]+)<\/div>/gi;
+    let match: RegExpExecArray | null;
+    while ((match = entryRegex.exec(html)) !== null && items.length < 100) {
+      const id = match[1];
+      const rawTitle = match[2]
+        .replace(/&amp;/g, '&')
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      items.push({
+        id,
+        title: sanitizeText(rawTitle, 120, `Drive Track ${items.length + 1}`),
+        sourceType: 'gdrive',
+        sourceUrl: `/api/gdrive/${id}`,
+      });
+    }
+
+    // Fallback: match any /file/d/<ID>/ links if class markup differs
+    if (items.length === 0) {
+      const linkRegex = /https:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,64})\/[^"'\s<>]*/gi;
+      while ((match = linkRegex.exec(html)) !== null && items.length < 100) {
+        const id = match[1];
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        items.push({
+          id,
+          title: `Drive Media ${items.length + 1}`,
+          sourceType: 'gdrive',
+          sourceUrl: `/api/gdrive/${id}`,
+        });
+      }
+    }
+
+    if (items.length === 0) {
+      res.status(404).json({
+        error: 'No playable files found. Ensure the Google Drive folder is shared as "Anyone with the link".',
+      });
+      return;
+    }
+
+    res.json({ folderId, items });
+  } catch {
+    res.status(502).json({ error: 'Timed out fetching Google Drive folder.' });
+  }
+});
+
 // SSRF-safe Link Preview metadata endpoint
 app.get('/api/link-preview', async (req, res) => {
   const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
@@ -1494,15 +1570,39 @@ wss.on('connection', (ws: WebSocket, req) => {
         if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
         const item = msg.item;
         if (!item || !ALLOWED_SOURCE_TYPES.has(item.sourceType) || !isValidMediaUrl(item.sourceType, item.sourceUrl)) return;
-        if (currentRoom.queue.length >= 50) return;
+        if (currentRoom.queue.length >= 100) return;
 
         currentRoom.queue.push({
           id: nanoid(8),
           sourceType: item.sourceType,
           sourceUrl: sanitizeText(item.sourceUrl, 2048),
-          sourceTitle: sanitizeText(item.sourceTitle, 120, 'Queued Video'),
+          sourceTitle: sanitizeText(item.sourceTitle, 120, 'Queued Media'),
           addedBy: currentPeer.displayName,
         });
+        roomManager.broadcast(currentRoom, {
+          type: 'queue:update',
+          queue: [...currentRoom.queue],
+        });
+        break;
+      }
+
+      case 'queue:set': {
+        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
+        if (!Array.isArray(msg.items)) return;
+        const nextQueue = [];
+        for (const item of msg.items.slice(0, 100)) {
+          if (!item || !ALLOWED_SOURCE_TYPES.has(item.sourceType) || !isValidMediaUrl(item.sourceType, item.sourceUrl)) {
+            continue;
+          }
+          nextQueue.push({
+            id: nanoid(8),
+            sourceType: item.sourceType,
+            sourceUrl: sanitizeText(item.sourceUrl, 2048),
+            sourceTitle: sanitizeText(item.sourceTitle, 120, 'Queued Media'),
+            addedBy: currentPeer.displayName,
+          });
+        }
+        currentRoom.queue = nextQueue;
         roomManager.broadcast(currentRoom, {
           type: 'queue:update',
           queue: [...currentRoom.queue],
@@ -1524,32 +1624,45 @@ wss.on('connection', (ws: WebSocket, req) => {
         if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
         const idx = currentRoom.queue.findIndex((q) => q.id === msg.itemId);
         if (idx === -1) return;
-        const [chosen] = currentRoom.queue.splice(idx, 1);
+        const chosen = currentRoom.queue[idx];
+        loadMediaIntoRoom(currentRoom, chosen.sourceType, chosen.sourceUrl, chosen.sourceTitle, currentPeer.displayName);
+        break;
+      }
+
+      case 'queue:reorder': {
+        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
+        const idx = currentRoom.queue.findIndex((q) => q.id === msg.itemId);
+        if (idx === -1) return;
+        const [item] = currentRoom.queue.splice(idx, 1);
+        if (msg.direction === 'up') {
+          currentRoom.queue.splice(Math.max(0, idx - 1), 0, item);
+        } else if (msg.direction === 'down') {
+          currentRoom.queue.splice(Math.min(currentRoom.queue.length, idx + 1), 0, item);
+        } else {
+          // Move right after currently playing item (or to front if not playing)
+          const activeUrl = currentRoom.playbackState.sourceUrl;
+          const playingIdx = currentRoom.queue.findIndex(
+            (q) => q.sourceUrl === activeUrl,
+          );
+          const targetIdx = playingIdx >= 0 ? playingIdx + 1 : 0;
+          currentRoom.queue.splice(targetIdx, 0, item);
+        }
         roomManager.broadcast(currentRoom, {
           type: 'queue:update',
           queue: [...currentRoom.queue],
         });
-        loadMediaIntoRoom(currentRoom, chosen.sourceType, chosen.sourceUrl, chosen.sourceTitle, currentPeer.displayName);
         break;
       }
 
       case 'queue:next': {
         if (currentPeer.id !== currentRoom.hostId) return;
         if (currentRoom.queue.length === 0) return;
-        let bestIdx = 0;
-        let bestVotes = currentRoom.queue[0].votes?.length ?? 0;
-        for (let i = 1; i < currentRoom.queue.length; i++) {
-          const v = currentRoom.queue[i].votes?.length ?? 0;
-          if (v > bestVotes) {
-            bestVotes = v;
-            bestIdx = i;
-          }
-        }
-        const [nextItem] = currentRoom.queue.splice(bestIdx, 1);
-        roomManager.broadcast(currentRoom, {
-          type: 'queue:update',
-          queue: [...currentRoom.queue],
-        });
+        const activeUrl = currentRoom.playbackState.sourceUrl;
+        const playingIdx = currentRoom.queue.findIndex(
+          (q) => q.sourceUrl === activeUrl,
+        );
+        const nextIdx = playingIdx >= 0 && playingIdx + 1 < currentRoom.queue.length ? playingIdx + 1 : 0;
+        const nextItem = currentRoom.queue[nextIdx];
         loadMediaIntoRoom(currentRoom, nextItem.sourceType, nextItem.sourceUrl, nextItem.sourceTitle, 'Queue');
         break;
       }

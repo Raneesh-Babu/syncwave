@@ -83,9 +83,38 @@ export function App() {
       hadController = true;
     };
     navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
+    let activeReg: ServiceWorkerRegistration | null = null;
+    void navigator.serviceWorker
+      .register('/sw.js')
+      .then((reg) => {
+        activeReg = reg;
+        if (reg.waiting && hadController) {
+          setSwUpdateReady(true);
+        }
+        reg.addEventListener('updatefound', () => {
+          const installing = reg.installing;
+          if (!installing) return;
+          installing.addEventListener('statechange', () => {
+            if (installing.state === 'installed' && hadController) {
+              setSwUpdateReady(true);
+            }
+          });
+        });
+      })
+      .catch(() => {});
+
+    const onVisUpdate = () => {
+      if (document.visibilityState === 'visible') {
+        void activeReg?.update().catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisUpdate);
+
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
       navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      document.removeEventListener('visibilitychange', onVisUpdate);
     };
   }, []);
 
@@ -106,35 +135,41 @@ export function App() {
     }
   };
 
-  if (session) {
-    return (
-      <WatchRoom
-        roomId={session.roomId}
-        displayName={session.displayName}
-        secret={session.secret}
-        onLeave={handleLeaveRoom}
-      />
-    );
-  }
-
   return (
     <>
-      <Lobby
-        initialRoomId={initialInvite.roomId}
-        initialSecret={initialInvite.secret}
-        notice={homeNotice}
-        onDismissNotice={() => setHomeNotice(null)}
-        onJoinRoom={handleJoinRoom}
-      />
+      {session ? (
+        <WatchRoom
+          roomId={session.roomId}
+          displayName={session.displayName}
+          secret={session.secret}
+          onLeave={handleLeaveRoom}
+        />
+      ) : (
+        <Lobby
+          initialRoomId={initialInvite.roomId}
+          initialSecret={initialInvite.secret}
+          notice={homeNotice}
+          onDismissNotice={() => setHomeNotice(null)}
+          onJoinRoom={handleJoinRoom}
+        />
+      )}
       {swUpdateReady && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] syncwave-card flex items-center gap-3 px-4 py-2.5 rounded-2xl border border-[#00E5FF]/40 shadow-2xl text-xs text-white">
-          <span>New SyncWave update ready</span>
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] syncwave-card flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border border-[#00E5FF]/40 shadow-2xl text-xs text-white max-w-[92vw]">
+          <span className="truncate">New SyncWave update ready</span>
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="px-2.5 py-1 rounded-lg syncwave-cyan-btn font-bold"
+            className="px-2.5 py-1 rounded-lg syncwave-cyan-btn font-bold shrink-0"
           >
             Reload
+          </button>
+          <button
+            type="button"
+            onClick={() => setSwUpdateReady(false)}
+            className="px-1.5 py-1 rounded-lg text-slate-400 hover:text-white shrink-0"
+            aria-label="Dismiss update banner"
+          >
+            ✕
           </button>
         </div>
       )}

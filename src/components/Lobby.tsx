@@ -1702,8 +1702,8 @@ export const Lobby: React.FC<LobbyProps> = ({
                       .filter((f) => f.status === 'pending_in')
                       .map((req) => (
                         <div key={req.username} className="flex items-center justify-between gap-2 text-xs">
-                          <span className="text-white">
-                            {req.displayName} <span className="text-slate-400 font-mono">@{req.username}</span>
+                          <span className="text-white font-medium">
+                            {req.displayName}
                           </span>
                           <div className="flex items-center gap-1.5">
                             <button
@@ -1755,8 +1755,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                             </div>
                             <div className="min-w-0">
                               <p className="text-sm font-medium text-white truncate">
-                                {friend.displayName}{' '}
-                                <span className="text-xs text-slate-400 font-mono">@{friend.username}</span>
+                                {friend.displayName}
                               </p>
                               <p className="text-[11px] text-slate-400">
                                 {formatLastSeen(friend.online, friend.lastSeen)}

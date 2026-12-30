@@ -210,8 +210,17 @@ export type ClientMessage =
       item: Omit<QueueItem, 'id' | 'addedBy'>;
     }
   | {
+      type: 'queue:set';
+      items: Array<Omit<QueueItem, 'id' | 'addedBy'>>;
+    }
+  | {
       type: 'queue:remove';
       itemId: string;
+    }
+  | {
+      type: 'queue:reorder';
+      itemId: string;
+      direction: 'up' | 'down' | 'next';
     }
   | {
       type: 'queue:play';

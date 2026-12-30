@@ -10,15 +10,22 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Music,
+  Pause,
   PictureInPicture2,
+  Play,
   Radio,
+  RotateCcw,
+  RotateCw,
+  SkipBack,
+  SkipForward,
   Sparkles,
   Upload,
   X,
   Youtube,
 } from 'lucide-react';
 import type { PlaybackState, SubtitleTrackPayload, SyncStatus } from '../../shared/protocol.ts';
-import { extractYouTubeVideoId } from '../lib/mediaUtils.ts';
+import { extractYouTubeVideoId, isAudioTitleOrUrl } from '../lib/mediaUtils.ts';
 import { srtToVtt, shiftVttTimestamps } from '../lib/subtitleUtils.ts';
 import {
   ClockSyncTracker,
@@ -121,6 +128,10 @@ interface VideoStageProps {
   isSomeoneSpeaking?: boolean;
   audioMode?: boolean;
   roomName?: string;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onPrevTrack?: () => void;
+  onNextTrack?: () => void;
   onProgressUpdate?: (currentTime: number, duration: number) => void;
   onLocalFileSelected: (file: File) => void;
   onSubtitleSelected: (track: SubtitleTrackPayload | null) => void;
@@ -144,6 +155,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   isSomeoneSpeaking = false,
   audioMode = false,
   roomName = 'SyncWave',
+  hasPrev = false,
+  hasNext = false,
+  onPrevTrack,
+  onNextTrack,
   onProgressUpdate,
   onLocalFileSelected,
   onSubtitleSelected,
@@ -303,12 +318,16 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           }
           onPlaybackAction('seek', next);
         });
+        safeSetHandler('previoustrack', onPrevTrack ? () => onPrevTrack() : null);
+        safeSetHandler('nexttrack', onNextTrack ? () => onNextTrack() : null);
       } else {
         safeSetHandler('play', null);
         safeSetHandler('pause', null);
         safeSetHandler('seekbackward', null);
         safeSetHandler('seekforward', null);
         safeSetHandler('seekto', null);
+        safeSetHandler('previoustrack', null);
+        safeSetHandler('nexttrack', null);
       }
     } catch {
       // ignore if MediaSession unavailable
@@ -322,6 +341,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     canControl,
     clockSync,
     onPlaybackAction,
+    onPrevTrack,
+    onNextTrack,
   ]);
 
   // Update MediaSession position state + Audio Mini-Bar progress every 1s
@@ -1304,23 +1325,145 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
+      {/* Audio Track Visualizer Overlay (when playing an audio file/URL outside collapsed Audio Mode) */}
+      {!audioMode &&
+        playbackState.sourceType !== 'none' &&
+        playbackState.sourceType !== 'youtube' &&
+        (isAudioTitleOrUrl(playbackState.sourceTitle) || isAudioTitleOrUrl(playbackState.sourceUrl)) && (() => {
+          const dur = videoRef.current?.duration && Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : 0;
+          const cur = computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
+          const fmtSec = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+          return (
+            <div className="absolute inset-0 z-[5] bg-gradient-to-br from-[#0B1222] via-[#101B33] to-[#080C16] flex flex-col items-center justify-center p-4 sm:p-6 text-center">
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-[#00E5FF]/15 border border-[#00E5FF]/35 flex items-center justify-center mb-2">
+                <Music className={`w-6 h-6 sm:w-7 sm:h-7 text-[#00E5FF] ${playbackState.isPlaying ? 'animate-pulse' : ''}`} />
+              </div>
+              <p className="text-xs sm:text-sm font-bold text-white max-w-md truncate px-2">
+                {playbackState.sourceTitle}
+              </p>
+              <p className="text-[10px] text-slate-400 mt-0.5 font-mono">
+                {fmtSec(cur)}{dur > 0 ? ` / ${fmtSec(dur)}` : ''}
+              </p>
+              {dur > 0 && (
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(1, Math.floor(dur))}
+                  value={Math.min(dur, Math.floor(cur))}
+                  disabled={!canControl}
+                  onChange={(e) => {
+                    const nextPos = Number(e.target.value);
+                    lastUserActionAtRef.current = Date.now();
+                    if (videoRef.current) {
+                      suppressSeek(650);
+                      videoRef.current.currentTime = nextPos;
+                    }
+                    onPlaybackAction('seek', nextPos);
+                  }}
+                  className="w-full max-w-xs h-1 accent-[#00E5FF] mt-2"
+                />
+              )}
+              <div className="flex items-center gap-2 mt-3">
+                {(hasPrev || hasNext) && (
+                  <button
+                    type="button"
+                    disabled={!canControl || !hasPrev}
+                    onClick={() => onPrevTrack?.()}
+                    className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-white disabled:opacity-35"
+                    title="Previous Track"
+                  >
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!canControl}
+                  onClick={() => {
+                    const nextPos = Math.max(0, cur - 10);
+                    lastUserActionAtRef.current = Date.now();
+                    if (videoRef.current) {
+                      suppressSeek(650);
+                      videoRef.current.currentTime = nextPos;
+                    }
+                    onPlaybackAction('seek', nextPos);
+                  }}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-white disabled:opacity-35"
+                  title="Back 10s"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canControl}
+                  onClick={() => {
+                    lastUserActionAtRef.current = Date.now();
+                    const action = playbackState.isPlaying ? 'pause' : 'play';
+                    if (videoRef.current) {
+                      if (action === 'play') {
+                        suppressPlay(500);
+                        videoRef.current.play().catch(() => {});
+                      } else {
+                        suppressPause(500);
+                        videoRef.current.pause();
+                      }
+                    }
+                    onPlaybackAction(action, cur);
+                  }}
+                  className="p-2.5 rounded-xl bg-[#00E5FF] text-slate-950 font-bold disabled:opacity-35"
+                  title={playbackState.isPlaying ? 'Pause' : 'Play'}
+                >
+                  {playbackState.isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={!canControl}
+                  onClick={() => {
+                    const nextPos = cur + 10;
+                    lastUserActionAtRef.current = Date.now();
+                    if (videoRef.current) {
+                      suppressSeek(650);
+                      videoRef.current.currentTime = nextPos;
+                    }
+                    onPlaybackAction('seek', nextPos);
+                  }}
+                  className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-white disabled:opacity-35"
+                  title="Forward 10s"
+                >
+                  <RotateCw className="w-4 h-4" />
+                </button>
+                {(hasPrev || hasNext) && (
+                  <button
+                    type="button"
+                    disabled={!canControl || !hasNext}
+                    onClick={() => onNextTrack?.()}
+                    className="p-2 rounded-xl bg-white/10 hover:bg-white/15 text-white disabled:opacity-35"
+                    title="Next Track"
+                  >
+                    <SkipForward className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Local File Match Prompt for Peers */}
       {needsLocalFile && (
         <div className="absolute inset-0 bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center z-10">
           <FileVideo className="w-12 h-12 text-emerald-400 mb-3" />
-          <h3 className="text-base font-semibold text-white mb-1">Local Video Sync Active</h3>
+          <h3 className="text-base font-semibold text-white mb-1">Local Media Sync Active</h3>
           <p className="text-sm text-slate-300 mb-1">
             Room is playing: <span className="font-mono text-emerald-300">{playbackState.sourceTitle}</span>
           </p>
           <p className="text-xs text-slate-400 mb-5 max-w-sm">
-            Select or drop your matching local video file to watch in zero-upload 4K sync.
+            Select or drop your matching local video or audio file to play in zero-upload sync.
           </p>
           <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-medium text-sm transition-colors">
             <Upload className="w-4 h-4" />
-            Choose Local Video
+            Choose Local Video / Audio
             <input
               type="file"
-              accept="video/*"
+              accept="video/*,audio/*"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -1362,6 +1505,35 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             >
               {pipSize.toUpperCase()}
             </button>
+          )}
+
+          {canControl && (hasPrev || hasNext) && (
+            <>
+              <button
+                type="button"
+                disabled={!hasPrev}
+                onClick={() => {
+                  revealPipControls();
+                  onPrevTrack?.();
+                }}
+                className="px-2 py-1.5 rounded-xl border bg-black/65 hover:bg-black/85 border-white/15 text-slate-200 disabled:opacity-35 backdrop-blur-md"
+                title="Previous Track"
+              >
+                <SkipBack className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!hasNext}
+                onClick={() => {
+                  revealPipControls();
+                  onNextTrack?.();
+                }}
+                className="px-2 py-1.5 rounded-xl border bg-black/65 hover:bg-black/85 border-white/15 text-slate-200 disabled:opacity-35 backdrop-blur-md"
+                title="Next Track"
+              >
+                <SkipForward className="w-3.5 h-3.5" />
+              </button>
+            </>
           )}
 
           {playbackState.sourceType !== 'youtube' && (

@@ -7,6 +7,60 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.26',
+    date: '30/12/2026',
+    title: 'Keyboard Breathing Space & Global Update Banner',
+    items: [
+      'Added bottom breathing padding between the mobile soft keyboard and the Chat input bar.',
+      'Registered /sw.js on app startup, checked updates on foreground return, and rendered the Update Ready banner globally with Reload and Dismiss.',
+    ],
+  },
+  {
+    version: 'v3.25',
+    date: '30/12/2026',
+    title: 'Long-Chat Performance Optimization',
+    items: [
+      'Windowed chat rendering to the latest 60 messages with a Load Older button (auto-expanding on reply jumps).',
+      'Cached Intl.DateTimeFormat and socialProfile lookup instead of running them on every keystroke.',
+    ],
+  },
+  {
+    version: 'v3.24',
+    date: '30/12/2026',
+    title: 'Display-Name-Only Friends List',
+    items: [
+      'Hid @username handles on Friends cards, incoming requests, and in-room friend invite lists so only display names are shown.',
+    ],
+  },
+  {
+    version: 'v3.23',
+    date: '30/12/2026',
+    title: 'Native-Feel App Lock (No Text Selection or Pinch Zoom)',
+    items: [
+      'Disabled accidental UI text selection, iOS touch callouts, and pinch/double-tap zooming across the app while keeping inputs editable.',
+    ],
+  },
+  {
+    version: 'v3.22',
+    date: '30/12/2026',
+    title: 'Audio Stage Controls & Persistent Reorderable Queue',
+    items: [
+      'Added Play/Pause, Seek (-10s/+10s), Prev/Next, and progress slider directly on the Audio Stage player card.',
+      'Kept played tracks inside the Queue with a "Playing" badge instead of removing them.',
+      'Added Queue reorder controls (Move Up, Move Down, Play Next) and Delete, plus Drive folder pasting directly in Queue.',
+    ],
+  },
+  {
+    version: 'v3.21',
+    date: '30/12/2026',
+    title: 'Audio File Player, Google Drive Folder Playlists & Next/Prev',
+    items: [
+      'Added shared Audio file & link playback (MP3/M4A/WAV/OGG/FLAC) with multi-file local playlist support and Audio Visualizer.',
+      'Added Google Drive Folder link parsing (/api/gdrive-folder/:folderId) to auto-load folder files as a synced playlist.',
+      'Added Next/Previous track controls (Audio Mini-Bar, Video toolbar & lock-screen MediaSession), Auto-Advance, Shuffle, and Repeat (All/One).',
+    ],
+  },
+  {
     version: 'v3.20',
     date: '29/12/2026',
     title: 'Light Theme Contrast & Surface Fixes',

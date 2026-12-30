@@ -55,6 +55,23 @@ export function extractGoogleDriveFileId(rawUrl: string): string | null {
   }
 }
 
+export function extractGoogleDriveFolderId(rawUrl: string): string | null {
+  try {
+    const url = new URL(rawUrl.trim());
+    const host = url.hostname.replace(/^www\./, '').toLowerCase();
+    if (host !== 'drive.google.com') return null;
+    const match = url.pathname.match(/\/folders\/([a-zA-Z0-9_-]{10,})/);
+    return match?.[1] || null;
+  } catch {
+    return null;
+  }
+}
+
+export function isAudioTitleOrUrl(titleOrUrl: string): boolean {
+  const clean = titleOrUrl.split('?')[0].split('#')[0].toLowerCase().trim();
+  return /\.(mp3|m4a|wav|ogg|aac|flac|opus|weba)$/.test(clean);
+}
+
 export function parseMediaUrl(rawInput: string): ParsedMediaInput | null {
   const trimmed = rawInput.trim();
   if (!trimmed) return null;

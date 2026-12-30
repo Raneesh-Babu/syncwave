@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Camera,
   CheckCircle2,
   Clock,
@@ -8,6 +10,7 @@ import {
   Eye,
   EyeOff,
   ImagePlus,
+  ListPlus,
   ListVideo,
   Lock,
   MessageSquare,
@@ -38,7 +41,7 @@ import type {
   QueueItem,
   RoomSettingsPayload,
 } from '../../shared/protocol.ts';
-import { parseMediaUrl } from '../lib/mediaUtils.ts';
+import { extractGoogleDriveFolderId, parseMediaUrl } from '../lib/mediaUtils.ts';
 import { isChatSoundEnabled, setChatSoundEnabled } from '../lib/soundUtils.ts';
 import { compressImageToDataUrl } from '../lib/subtitleUtils.ts';
 
@@ -212,13 +215,21 @@ interface ChatPanelProps {
   onAddQueueItem: (item: Omit<QueueItem, 'id' | 'addedBy'>) => void;
   onRemoveQueueItem: (itemId: string) => void;
   onPlayQueueItem: (itemId: string) => void;
+  onReorderQueueItem?: (itemId: string, direction: 'up' | 'down' | 'next') => void;
   onVoteQueueItem?: (itemId: string) => void;
+  currentSourceUrl?: string;
   speakingPeerIds?: Set<string>;
   onToggleVoice: () => void;
   onToggleMute: () => void;
 }
 
 const QUICK_REACTIONS = ['🍿', '😂', '😮', '❤️', '🚀', '🔥', '👍'];
+
+const TIME_FMT_24H = new Intl.DateTimeFormat([], {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
 
 const WAVE_BARS = [4, 7, 11, 8, 14, 10, 6, 13, 15, 9, 12, 7, 14, 11, 6, 10, 13, 8, 5, 11, 9, 6];
 
@@ -418,7 +429,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   onAddQueueItem,
   onRemoveQueueItem,
   onPlayQueueItem,
+  onReorderQueueItem,
   onVoteQueueItem,
+  currentSourceUrl,
   speakingPeerIds,
   onToggleVoice,
   onToggleMute,
@@ -452,12 +465,32 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
   };
 
+  const [visibleMsgCount, setVisibleMsgCount] = useState(60);
+  const myUsername = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('syncwave:socialProfile');
+      return raw ? (JSON.parse(raw) as { username?: string }).username : undefined;
+    } catch {
+      return undefined;
+    }
+  }, []);
+
   const scrollToQuotedMessage = (msgId: string) => {
     const el = document.getElementById(`msg-${msgId}`);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       setHighlightedMsgId(msgId);
       setTimeout(() => setHighlightedMsgId((cur) => (cur === msgId ? null : cur)), 1600);
+    } else if (messages.some((m) => m.id === msgId) && visibleMsgCount < messages.length) {
+      setVisibleMsgCount(messages.length);
+      setTimeout(() => {
+        const expandedEl = document.getElementById(`msg-${msgId}`);
+        if (expandedEl) {
+          expandedEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          setHighlightedMsgId(msgId);
+          setTimeout(() => setHighlightedMsgId((cur) => (cur === msgId ? null : cur)), 1600);
+        }
+      }, 60);
     } else {
       setMediaNotice('Original message was deleted or expired.');
       setTimeout(() => setMediaNotice((cur) => (cur === 'Original message was deleted or expired.' ? null : cur)), 2500);
@@ -879,12 +912,38 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
   };
 
-  const handleQueueAdd = (e: React.FormEvent) => {
+  const handleQueueAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     setQueueError(null);
+    const folderId = extractGoogleDriveFolderId(queueUrlInput);
+    if (folderId) {
+      try {
+        const res = await fetch(`/api/gdrive-folder/${encodeURIComponent(folderId)}`);
+        const data = (await res.json()) as {
+          items?: Array<{ id: string; title: string; sourceType: 'gdrive'; sourceUrl: string }>;
+          error?: string;
+        };
+        if (!res.ok || !data.items?.length) {
+          setQueueError(data.error || 'Could not load Google Drive folder.');
+          return;
+        }
+        for (const it of data.items) {
+          onAddQueueItem({
+            sourceType: it.sourceType,
+            sourceUrl: it.sourceUrl,
+            sourceTitle: it.title,
+          });
+        }
+        setQueueUrlInput('');
+      } catch {
+        setQueueError('Network error loading Google Drive folder.');
+      }
+      return;
+    }
+
     const parsed = parseMediaUrl(queueUrlInput);
     if (!parsed) {
-      setQueueError('Enter a valid YouTube, Google Drive, MP4, or HLS URL.');
+      setQueueError('Enter a valid YouTube, Google Drive file/folder, MP4/MP3, or HLS URL.');
       return;
     }
     onAddQueueItem(parsed);
@@ -1221,7 +1280,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </button>
                 </div>
               )}
-              <form onSubmit={handleSubmit} className="flex items-center gap-2">
+              <form
+                onSubmit={handleSubmit}
+                className="flex items-center gap-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+              >
               <label
                 className={`p-2.5 rounded-full cursor-pointer transition-colors shrink-0 ${
                   privateChatProtection
@@ -1560,18 +1622,26 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             )}
 
             {(() => {
-              const myUname = (() => {
-                try {
-                  const raw = localStorage.getItem('syncwave:socialProfile');
-                  return raw ? (JSON.parse(raw) as { username?: string }).username : undefined;
-                } catch {
-                  return undefined;
-                }
-              })();
+              const hiddenCount = Math.max(0, messages.length - visibleMsgCount);
+              const windowedMessages = hiddenCount > 0 ? messages.slice(-visibleMsgCount) : messages;
+              const orderedMessages = privateChatProtection ? windowedMessages : [...windowedMessages].reverse();
               const isMineFn = (item: DecryptedChatItem) =>
-                item.senderId === myId || (Boolean(myUname) && item.senderUsername === myUname);
-              const lastMyMsgId = [...messages].reverse().find((x) => x.kind !== 'system' && isMineFn(x))?.id;
-              return (privateChatProtection ? messages : [...messages].reverse()).map((m, idx, arr) => {
+                item.senderId === myId || (Boolean(myUsername) && item.senderUsername === myUsername);
+              const lastMyMsgId = [...windowedMessages].reverse().find((x) => x.kind !== 'system' && isMineFn(x))?.id;
+              return (
+                <>
+                  {hiddenCount > 0 && (
+                    <div className="flex justify-center pb-2">
+                      <button
+                        type="button"
+                        onClick={() => setVisibleMsgCount((c) => c + 60)}
+                        className="px-3 py-1 rounded-full bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-slate-300"
+                      >
+                        Load older messages ({hiddenCount} more)
+                      </button>
+                    </div>
+                  )}
+                  {orderedMessages.map((m, idx, arr) => {
               if (m.kind === 'system') {
                 return (
                   <div key={m.id} className="flex justify-center py-0.5">
@@ -1669,11 +1739,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                             isLightChat ? 'text-slate-400' : 'text-slate-500'
                           }`}
                         >
-                          {new Date(m.timestamp).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            hour12: false,
-                          })}
+                          {TIME_FMT_24H.format(m.timestamp)}
                         </span>
                       </div>
                     )}
@@ -1945,7 +2011,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                   </div>
                 </div>
               );
-            });
+            })}
+                </>
+              );
             })()}
           </div>
 
@@ -2004,58 +2072,102 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 Queue is empty. Add videos to auto-play next!
               </div>
             ) : (
-              queue.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-mono text-slate-500">#{idx + 1}</span>
-                      <span className="text-xs font-medium text-white truncate">{item.sourceTitle}</span>
+              queue.map((item, idx) => {
+                const isPlayingNow = Boolean(currentSourceUrl && item.sourceUrl === currentSourceUrl);
+                return (
+                  <div
+                    key={item.id}
+                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                      isPlayingNow
+                        ? 'bg-[#00E5FF]/10 border-[#00E5FF]/40'
+                        : 'bg-white/[0.03] border-white/10'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px] font-mono text-slate-500">#{idx + 1}</span>
+                        <span className="text-xs font-medium text-white truncate">{item.sourceTitle}</span>
+                        {isPlayingNow && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#00E5FF]/20 text-[#00E5FF] text-[9px] font-bold uppercase shrink-0">
+                            Playing
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        {item.sourceType.toUpperCase()} • Added by {item.addedBy}
+                      </p>
                     </div>
-                    <p className="text-[10px] text-slate-400 mt-0.5">
-                      {item.sourceType.toUpperCase()} • Added by {item.addedBy}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {onVoteQueueItem && (
-                      <button
-                        type="button"
-                        onClick={() => onVoteQueueItem(item.id)}
-                        className={`px-2 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
-                          item.votes?.includes(myId)
-                            ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
-                            : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                        }`}
-                        title="Vote to play next"
-                      >
-                        👍 {item.votes?.length ?? 0}
-                      </button>
-                    )}
-                    {canControl && (
-                      <>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {onVoteQueueItem && (
                         <button
                           type="button"
-                          onClick={() => onPlayQueueItem(item.id)}
-                          className="p-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300"
-                          title="Play now"
+                          onClick={() => onVoteQueueItem(item.id)}
+                          className={`px-2 py-1 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 transition-colors ${
+                            item.votes?.includes(myId)
+                              ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-300'
+                              : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                          }`}
+                          title="Vote to play next"
                         >
-                          <Play className="w-3.5 h-3.5" />
+                          👍 {item.votes?.length ?? 0}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveQueueItem(item.id)}
-                          className="p-1.5 rounded-lg hover:bg-rose-500/15 text-slate-400 hover:text-rose-300"
-                          title="Remove from queue"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </>
-                    )}
+                      )}
+                      {canControl && (
+                        <>
+                          {onReorderQueueItem && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => onReorderQueueItem(item.id, 'up')}
+                                className="p-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 disabled:opacity-30"
+                                title="Move up"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === queue.length - 1}
+                                onClick={() => onReorderQueueItem(item.id, 'down')}
+                                className="p-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 disabled:opacity-30"
+                                title="Move down"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                              {!isPlayingNow && (
+                                <button
+                                  type="button"
+                                  onClick={() => onReorderQueueItem(item.id, 'next')}
+                                  className="p-1 rounded-lg bg-white/5 hover:bg-white/10 text-[#00E5FF]"
+                                  title="Play Next"
+                                >
+                                  <ListPlus className="w-3 h-3" />
+                                </button>
+                              )}
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onPlayQueueItem(item.id)}
+                            className="p-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/30 text-indigo-300"
+                            title="Play now"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onRemoveQueueItem(item.id)}
+                            className="p-1.5 rounded-lg hover:bg-rose-500/15 text-slate-400 hover:text-rose-300"
+                            title="Remove from queue"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 

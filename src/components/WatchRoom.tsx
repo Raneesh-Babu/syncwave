@@ -20,9 +20,13 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Repeat,
   RotateCcw,
   RotateCw,
   Settings,
+  Shuffle,
+  SkipBack,
+  SkipForward,
   Sliders,
   Sun,
   Video,
@@ -49,7 +53,12 @@ import {
   deriveRoomKey,
   encryptChatPayload,
 } from '../lib/crypto.ts';
-import { formatFileMatchTag, parseMediaUrl } from '../lib/mediaUtils.ts';
+import {
+  extractGoogleDriveFolderId,
+  formatFileMatchTag,
+  isAudioTitleOrUrl,
+  parseMediaUrl,
+} from '../lib/mediaUtils.ts';
 import { playReceivePing, playSendPing } from '../lib/soundUtils.ts';
 import { ClockSyncTracker, computeTargetPosition } from '../lib/syncEngine.ts';
 import { useTheme } from '../lib/theme.ts';
@@ -171,21 +180,29 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [swapPeerId, setSwapPeerId] = useState<string>('');
   const [audioMode, setAudioMode] = useState(false);
   const [mediaProgress, setMediaProgress] = useState<{ cur: number; dur: number }>({ cur: 0, dur: 0 });
+  const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
+  const [shuffleMode, setShuffleMode] = useState(false);
+  const localBlobsRef = useRef<Map<string, string>>(new Map());
   const prevAudioSourceKeyRef = useRef<string>('');
 
   useEffect(() => {
-    if (settings.roomMode !== 'chat') return;
     const key =
       playbackState.sourceType === 'none'
         ? ''
         : `${playbackState.sourceType}:${playbackState.sourceUrl}`;
+    if (playbackState.sourceType === 'local' && localBlobsRef.current.has(playbackState.sourceUrl)) {
+      const nextBlob = localBlobsRef.current.get(playbackState.sourceUrl) || null;
+      if (nextBlob && nextBlob !== localFileUrl) setLocalFileUrl(nextBlob);
+    }
     if (key && prevAudioSourceKeyRef.current !== key) {
       prevAudioSourceKeyRef.current = key;
-      setAudioMode(true);
+      if (settings.roomMode === 'chat' || isAudioTitleOrUrl(playbackState.sourceTitle) || isAudioTitleOrUrl(playbackState.sourceUrl)) {
+        setAudioMode(true);
+      }
     } else if (!key) {
       prevAudioSourceKeyRef.current = '';
     }
-  }, [settings.roomMode, playbackState.sourceType, playbackState.sourceUrl]);
+  }, [settings.roomMode, playbackState.sourceType, playbackState.sourceUrl, playbackState.sourceTitle, localFileUrl]);
   const [friendsList, setFriendsList] = useState<FriendEntry[]>([]);
   const [invitedFriends, setInvitedFriends] = useState<Set<string>>(() => new Set());
 
@@ -1289,15 +1306,66 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     };
   }, [localFileUrl]);
 
-  const handleLoadUrl = (e: React.FormEvent) => {
+  const handleLoadUrl = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canControl) return;
+
+    const folderId = extractGoogleDriveFolderId(mediaInput);
+    if (folderId) {
+      setErrorMsg(null);
+      try {
+        const res = await fetch(`/api/gdrive-folder/${encodeURIComponent(folderId)}`);
+        const data = (await res.json()) as {
+          items?: Array<{ id: string; title: string; sourceType: 'gdrive'; sourceUrl: string }>;
+          error?: string;
+        };
+        if (!res.ok || !data.items?.length) {
+          setErrorMsg(data.error || 'Could not load Google Drive folder.');
+          return;
+        }
+        const first = data.items[0];
+        sendWs({
+          type: 'queue:set',
+          items: data.items.map((it) => ({
+            sourceType: it.sourceType,
+            sourceUrl: it.sourceUrl,
+            sourceTitle: it.title,
+          })),
+        });
+        sendWs({
+          type: 'playback:update',
+          action: 'media',
+          position: 0,
+          sourceType: first.sourceType,
+          sourceUrl: first.sourceUrl,
+          sourceTitle: first.title,
+        });
+        if (isAudioTitleOrUrl(first.title)) {
+          setAudioMode(true);
+        }
+        setMediaInput('');
+      } catch {
+        setErrorMsg('Network error loading Google Drive folder.');
+      }
+      return;
+    }
+
     const parsed = parseMediaUrl(mediaInput);
     if (!parsed) {
-      setErrorMsg('Enter a valid YouTube, Google Drive, MP4/WebM, or HLS (.m3u8) URL.');
+      setErrorMsg('Enter a valid YouTube, Google Drive file/folder, MP4/MP3, or HLS (.m3u8) URL.');
       return;
     }
     setErrorMsg(null);
+    if (!queue.some((q) => q.sourceUrl === parsed.sourceUrl)) {
+      sendWs({
+        type: 'queue:add',
+        item: {
+          sourceType: parsed.sourceType,
+          sourceUrl: parsed.sourceUrl,
+          sourceTitle: parsed.sourceTitle,
+        },
+      });
+    }
     sendWs({
       type: 'playback:update',
       action: 'media',
@@ -1306,27 +1374,135 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       sourceUrl: parsed.sourceUrl,
       sourceTitle: parsed.sourceTitle,
     });
+    if (isAudioTitleOrUrl(parsed.sourceTitle) || isAudioTitleOrUrl(parsed.sourceUrl)) {
+      setAudioMode(true);
+    }
     setMediaInput('');
   };
 
-  const handleLocalFileSelected = (file: File) => {
-    const objUrl = URL.createObjectURL(file);
-    if (localFileUrl) URL.revokeObjectURL(localFileUrl);
+  const handleLocalFilesSelected = (files: FileList | File[]) => {
+    const arr = Array.from(files);
+    if (!arr.length) return;
+
+    for (const f of arr) {
+      const key = `local://${f.name}`;
+      if (!localBlobsRef.current.has(key)) {
+        localBlobsRef.current.set(key, URL.createObjectURL(f));
+      }
+    }
+
+    const first = arr[0];
+    const firstKey = `local://${first.name}`;
+    const objUrl = localBlobsRef.current.get(firstKey) || URL.createObjectURL(first);
     setLocalFileUrl(objUrl);
-    setLocalFileMatchTag(formatFileMatchTag(file));
+    setLocalFileMatchTag(formatFileMatchTag(first));
     setErrorMsg(null);
 
-    if (canControl && playbackState.sourceType !== 'local') {
+    const isAudio = first.type.startsWith('audio/') || isAudioTitleOrUrl(first.name);
+    if (isAudio) setAudioMode(true);
+
+    if (canControl) {
+      if (arr.length > 1) {
+        sendWs({
+          type: 'queue:set',
+          items: arr.map((f) => ({
+            sourceType: 'local',
+            sourceUrl: `local://${f.name}`,
+            sourceTitle: f.name,
+          })),
+        });
+      } else if (!queue.some((q) => q.sourceUrl === firstKey)) {
+        sendWs({
+          type: 'queue:add',
+          item: {
+            sourceType: 'local',
+            sourceUrl: firstKey,
+            sourceTitle: first.name,
+          },
+        });
+      }
+      if (playbackState.sourceType !== 'local' || arr.length > 1) {
+        sendWs({
+          type: 'playback:update',
+          action: 'media',
+          position: 0,
+          sourceType: 'local',
+          sourceUrl: firstKey,
+          sourceTitle: first.name,
+        });
+      }
+    }
+  };
+
+  const handleLocalFileSelected = (file: File) => {
+    handleLocalFilesSelected([file]);
+  };
+
+  const currentQueueIdx = useMemo(() => {
+    if (!queue.length) return -1;
+    return queue.findIndex((q) => q.sourceUrl === playbackState.sourceUrl);
+  }, [queue, playbackState.sourceUrl]);
+
+  const playQueueAt = useCallback(
+    (idx: number) => {
+      if (!canControl || idx < 0 || idx >= queue.length) return;
+      const item = queue[idx];
+      if (item.sourceType === 'local' && localBlobsRef.current.has(item.sourceUrl)) {
+        setLocalFileUrl(localBlobsRef.current.get(item.sourceUrl) || null);
+      }
       sendWs({
         type: 'playback:update',
         action: 'media',
         position: 0,
-        sourceType: 'local',
-        sourceUrl: `local://${file.name}`,
-        sourceTitle: file.name,
+        sourceType: item.sourceType,
+        sourceUrl: item.sourceUrl,
+        sourceTitle: item.sourceTitle,
       });
+    },
+    [canControl, queue, sendWs],
+  );
+
+  const handleNextTrack = useCallback(() => {
+    if (!canControl || queue.length === 0) return;
+    if (shuffleMode && queue.length > 1) {
+      let randIdx = Math.floor(Math.random() * queue.length);
+      if (randIdx === currentQueueIdx) randIdx = (randIdx + 1) % queue.length;
+      playQueueAt(randIdx);
+      return;
     }
-  };
+    if (currentQueueIdx === -1) {
+      playQueueAt(0);
+    } else if (currentQueueIdx + 1 < queue.length) {
+      playQueueAt(currentQueueIdx + 1);
+    } else if (repeatMode === 'all') {
+      playQueueAt(0);
+    }
+  }, [canControl, queue.length, shuffleMode, currentQueueIdx, repeatMode, playQueueAt]);
+
+  const handlePrevTrack = useCallback(() => {
+    if (!canControl || queue.length === 0) return;
+    if (currentQueueIdx > 0) {
+      playQueueAt(currentQueueIdx - 1);
+    } else if (repeatMode === 'all') {
+      playQueueAt(queue.length - 1);
+    } else {
+      playQueueAt(0);
+    }
+  }, [canControl, queue.length, currentQueueIdx, repeatMode, playQueueAt]);
+
+  const handleMediaEnded = useCallback(() => {
+    if (!canControl) return;
+    if (repeatMode === 'one') {
+      broadcastP2pPlayback('seek', 0);
+      sendWs({ type: 'playback:update', action: 'seek', position: 0 });
+      broadcastP2pPlayback('play', 0);
+      sendWs({ type: 'playback:update', action: 'play', position: 0 });
+      return;
+    }
+    if (queue.length > 0) {
+      handleNextTrack();
+    }
+  }, [canControl, repeatMode, queue.length, broadcastP2pPlayback, sendWs, handleNextTrack]);
 
   const handleSendChat = async (
     text: string,
@@ -1883,7 +2059,14 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             <Headphones className="w-4 h-4 text-[#00E5FF] shrink-0" />
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold truncate">{playbackState.sourceTitle}</span>
+                <span className="font-semibold truncate">
+                  {playbackState.sourceTitle}
+                  {currentQueueIdx >= 0 && queue.length > 1 && (
+                    <span className="ml-1.5 text-[10px] font-mono opacity-70">
+                      ({currentQueueIdx + 1}/{queue.length})
+                    </span>
+                  )}
+                </span>
                 <span className="font-mono text-[10px] opacity-75 shrink-0">
                   {Math.floor(mediaProgress.cur / 60)}:{String(Math.floor(mediaProgress.cur % 60)).padStart(2, '0')}
                   {mediaProgress.dur > 0
@@ -1915,6 +2098,17 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             </div>
           </div>
           <div className="flex items-center gap-1 shrink-0">
+            {queue.length > 1 && (
+              <button
+                type="button"
+                disabled={!canControl}
+                onClick={handlePrevTrack}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/15 disabled:opacity-40"
+                title="Previous Track"
+              >
+                <SkipBack className="w-3.5 h-3.5" />
+              </button>
+            )}
             <button
               type="button"
               disabled={!canControl}
@@ -1956,6 +2150,40 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               title="Forward 10s"
             >
               <RotateCw className="w-3.5 h-3.5" />
+            </button>
+            {queue.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  disabled={!canControl}
+                  onClick={handleNextTrack}
+                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/15 disabled:opacity-40"
+                  title="Next Track"
+                >
+                  <SkipForward className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShuffleMode((s) => !s)}
+                  className={`p-1.5 rounded-lg ${shuffleMode ? 'bg-[#00E5FF]/25 text-[#00E5FF]' : 'bg-white/10 opacity-70'}`}
+                  title={shuffleMode ? 'Shuffle On' : 'Shuffle Off'}
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                setRepeatMode((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
+              }
+              className={`px-1.5 py-1 rounded-lg text-[10px] font-bold inline-flex items-center gap-0.5 ${
+                repeatMode !== 'off' ? 'bg-[#00E5FF]/25 text-[#00E5FF]' : 'bg-white/10 opacity-70'
+              }`}
+              title={`Repeat: ${repeatMode}`}
+            >
+              <Repeat className="w-3 h-3" />
+              {repeatMode === 'one' ? '1' : repeatMode === 'all' ? 'A' : ''}
             </button>
             <button
               type="button"
@@ -2104,28 +2332,28 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               isSomeoneSpeaking={speakingPeerIds.size > 0}
               audioMode={audioMode || settings.roomMode === 'chat'}
               roomName={roomName}
+              hasPrev={queue.length > 1 && (currentQueueIdx > 0 || repeatMode === 'all')}
+              hasNext={queue.length > 1 && (currentQueueIdx === -1 || currentQueueIdx + 1 < queue.length || repeatMode === 'all' || shuffleMode)}
+              onPrevTrack={handlePrevTrack}
+              onNextTrack={handleNextTrack}
               onProgressUpdate={handleProgressUpdate}
               onLocalFileSelected={handleLocalFileSelected}
-            onSubtitleSelected={(track) => sendWs({ type: 'subtitle:set', track })}
-            onPlaybackAction={(action, position, playbackRate) => {
-              if (canControl) {
-                const nowServer = clockSync.getEstimatedServerNow();
-                setPlaybackState((prev) => ({
-                  ...prev,
-                  basePosition: position,
-                  isPlaying: action === 'play' ? true : action === 'pause' ? false : prev.isPlaying,
-                  playbackRate: action === 'rate' && playbackRate ? playbackRate : prev.playbackRate,
-                  updatedAtServerTime: nowServer,
-                }));
-                broadcastP2pPlayback(action, position, playbackRate);
-              }
-              sendWs({ type: 'playback:update', action, position, playbackRate });
-            }}
-            onVideoEnded={() => {
-              if (isHost && queue.length > 0) {
-                sendWs({ type: 'queue:next' });
-              }
-            }}
+              onSubtitleSelected={(track) => sendWs({ type: 'subtitle:set', track })}
+              onPlaybackAction={(action, position, playbackRate) => {
+                if (canControl) {
+                  const nowServer = clockSync.getEstimatedServerNow();
+                  setPlaybackState((prev) => ({
+                    ...prev,
+                    basePosition: position,
+                    isPlaying: action === 'play' ? true : action === 'pause' ? false : prev.isPlaying,
+                    playbackRate: action === 'rate' && playbackRate ? playbackRate : prev.playbackRate,
+                    updatedAtServerTime: nowServer,
+                  }));
+                  broadcastP2pPlayback(action, position, playbackRate);
+                }
+                sendWs({ type: 'playback:update', action, position, playbackRate });
+              }}
+              onVideoEnded={handleMediaEnded}
             onTelemetryUpdate={handleTelemetryUpdate}
             onSendFullscreenChat={(text) => handleSendChat(text)}
           />
@@ -2184,12 +2412,14 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               Local Sync
               <input
                 type="file"
-                accept="video/*"
+                accept="video/*,audio/*"
+                multiple
                 className="hidden"
                 disabled={!canControl && playbackState.sourceType !== 'local'}
                 onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) handleLocalFileSelected(file);
+                  if (e.target.files && e.target.files.length > 0) {
+                    handleLocalFilesSelected(e.target.files);
+                  }
                   e.target.value = '';
                 }}
               />
@@ -2385,7 +2615,9 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             onAddQueueItem={(item) => sendWs({ type: 'queue:add', item })}
             onRemoveQueueItem={(itemId) => sendWs({ type: 'queue:remove', itemId })}
             onPlayQueueItem={(itemId) => sendWs({ type: 'queue:play', itemId })}
+            onReorderQueueItem={(itemId, direction) => sendWs({ type: 'queue:reorder', itemId, direction })}
             onVoteQueueItem={(itemId) => sendWs({ type: 'queue:vote', itemId })}
+            currentSourceUrl={playbackState.sourceUrl}
             speakingPeerIds={speakingPeerIds}
             onToggleVoice={handleToggleVoice}
             onToggleMute={handleToggleMute}

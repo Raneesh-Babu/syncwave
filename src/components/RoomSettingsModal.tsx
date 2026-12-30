@@ -338,8 +338,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                         />
                         <div className="min-w-0">
                           <p className="text-white font-medium truncate">
-                            {friend.displayName}{' '}
-                            <span className="text-slate-400 font-mono">@{friend.username}</span>
+                            {friend.displayName}
                           </p>
                           <p className="text-[10px] text-slate-400">
                             {formatLastSeen(friend.online, friend.lastSeen)}
