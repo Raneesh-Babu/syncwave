@@ -102,7 +102,7 @@ async function loadAllRows<T extends Record<string, unknown>>(tableId: string): 
   return rows;
 }
 
-class SocialStore {
+export class SocialStore {
   private usersByUsername = new Map<string, StoredUser>();
   private usersByToken = new Map<string, StoredUser>();
   private friendships: StoredFriendship[] = [];
@@ -285,6 +285,9 @@ class SocialStore {
     publicKeyJwk: PublicKeyJwk;
   }): Promise<{ ok: true; user: StoredUser } | { ok: false; status: number; error: string }> {
     const cleanUsername = params.username.toLowerCase().trim();
+    if (this.bannedUsernames.has(cleanUsername)) {
+      return { ok: false, status: 403, error: `@${cleanUsername} has been banned by the administrator.` };
+    }
     if (!/^[a-z0-9_]{3,20}$/.test(cleanUsername)) {
       return {
         ok: false,
@@ -609,6 +612,9 @@ class SocialStore {
     publicKeyJwk: PublicKeyJwk;
   }): Promise<{ ok: true; user: StoredUser } | { ok: false; status: number; error: string }> {
     const cleanUsername = params.username.toLowerCase().trim().replace(/^@/, '');
+    if (this.bannedUsernames.has(cleanUsername)) {
+      return { ok: false, status: 403, error: `@${cleanUsername} has been banned by the administrator.` };
+    }
     const user = this.usersByUsername.get(cleanUsername);
     if (!user || !params.userToken) {
       return { ok: false, status: 403, error: 'Invalid username or recovery key.' };
@@ -643,6 +649,134 @@ class SocialStore {
       );
     }
     return { ok: true, user };
+  }
+
+  private bannedUsernames = new Set<string>();
+
+  isBanned(username: string): boolean {
+    return this.bannedUsernames.has(username.toLowerCase().trim().replace(/^@/, ''));
+  }
+
+  setBanned(username: string, banned: boolean): boolean {
+    const clean = username.toLowerCase().trim().replace(/^@/, '');
+    if (!clean || clean === 'raneesh') return false;
+    if (banned) {
+      this.bannedUsernames.add(clean);
+    } else {
+      this.bannedUsernames.delete(clean);
+    }
+    return true;
+  }
+
+  validateAdminSession(user: StoredUser, sessionId?: string): boolean {
+    if (!user.activeSessionId || !sessionId) return false;
+    const a = Buffer.from(user.activeSessionId, 'utf8');
+    const b = Buffer.from(sessionId, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
+
+  getBaserowStatus() {
+    return {
+      enabled: BASEROW_ENABLED,
+      url: BASEROW_URL,
+      tables: {
+        users: Boolean(TABLE_USERS),
+        friends: Boolean(TABLE_FRIENDS),
+        messages: Boolean(TABLE_MESSAGES),
+        push: Boolean(TABLE_PUSH),
+      },
+    };
+  }
+
+  getAdminSummary() {
+    let blockedPairsCount = 0;
+    for (const set of this.blockedUsers.values()) blockedPairsCount += set.size;
+    let offlineDmsCount = 0;
+    for (const list of this.offlineDms.values()) offlineDmsCount += list.length;
+    let pushSubscriptionsCount = 0;
+    let pushEnabledUsers = 0;
+    for (const list of this.pushSubs.values()) {
+      if (list.length > 0) pushEnabledUsers += 1;
+      pushSubscriptionsCount += list.length;
+    }
+    return {
+      totalUsers: this.usersByUsername.size,
+      onlineUsersCount: this.onlineCounts.size,
+      bannedUsersCount: this.bannedUsernames.size,
+      friendshipsCount: this.friendships.length,
+      blockedPairsCount,
+      offlineDmsCount,
+      pushSubscriptionsCount,
+      pushEnabledUsers,
+      baserowStatus: this.getBaserowStatus(),
+    };
+  }
+
+  listAdminUsers(opts: {
+    q?: string;
+    onlineOnly?: boolean;
+    bannedOnly?: boolean;
+    pushOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  } = {}) {
+    const query = (opts.q || '').toLowerCase().trim().replace(/^@/, '');
+    const allUsernames = new Set<string>(this.usersByUsername.keys());
+    if (opts.bannedOnly) {
+      for (const b of this.bannedUsernames) allUsernames.add(b);
+    }
+    const items: Array<{
+      username: string;
+      displayName: string;
+      online: boolean;
+      socketCount: number;
+      hasActiveSession: boolean;
+      pushSubCount: number;
+      friendCount: number;
+      banned: boolean;
+      lastSeen: number;
+      createdAt: number;
+    }> = [];
+
+    for (const uname of allUsernames) {
+      const user = this.usersByUsername.get(uname);
+      const banned = this.bannedUsernames.has(uname);
+      const online = this.isOnline(uname);
+      const pushSubCount = (this.pushSubs.get(uname) ?? []).length;
+      if (opts.onlineOnly && !online) continue;
+      if (opts.bannedOnly && !banned) continue;
+      if (opts.pushOnly && pushSubCount === 0) continue;
+      const displayName = user?.displayName || `@${uname}`;
+      if (query && !uname.includes(query) && !displayName.toLowerCase().includes(query)) continue;
+      const friendCount = this.friendships.filter(
+        (f) => f.status === 'accepted' && (f.userA === uname || f.userB === uname),
+      ).length;
+      items.push({
+        username: uname,
+        displayName,
+        online,
+        socketCount: this.onlineCounts.get(uname) ?? 0,
+        hasActiveSession: Boolean(user?.activeSessionId),
+        pushSubCount,
+        friendCount,
+        banned,
+        lastSeen: user?.lastSeen ?? 0,
+        createdAt: user?.createdAt ?? 0,
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return (b.lastSeen || b.createdAt) - (a.lastSeen || a.createdAt);
+    });
+
+    const offset = Math.max(0, opts.offset ?? 0);
+    const limit = Math.min(200, Math.max(1, opts.limit ?? 100));
+    return {
+      total: items.length,
+      users: items.slice(offset, offset + limit),
+    };
   }
 
   validateSession(user: StoredUser, sessionId?: string): boolean {
@@ -720,6 +854,7 @@ class SocialStore {
     const now = Date.now();
     const staleTokens: string[] = [];
     for (const user of this.usersByUsername.values()) {
+      if (user.username === 'raneesh') continue;
       if (this.isOnline(user.username)) continue;
       const lastActivity = user.lastSeen || user.createdAt || 0;
       if (lastActivity > 0 && now - lastActivity > maxInactivityMs) {

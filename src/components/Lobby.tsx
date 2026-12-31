@@ -28,6 +28,7 @@ import {
   Send,
   Settings,
   Shield,
+  ShieldAlert,
   Sparkles,
   Sun,
   Trash2,
@@ -53,6 +54,7 @@ import {
   getOrCreateIdentityKeyPair,
 } from '../lib/crypto.ts';
 import { formatTime, parseMediaUrl } from '../lib/mediaUtils.ts';
+import { AdminPanel } from './AdminPanel.tsx';
 import {
   appendDmHistory,
   claimUniqueUsername,
@@ -96,7 +98,7 @@ interface LobbyProps {
   onJoinRoom: (payload: JoinSessionPayload) => void;
 }
 
-type NavTab = 'discover' | 'parties' | 'friends' | 'notifications' | 'settings';
+type NavTab = 'discover' | 'parties' | 'friends' | 'notifications' | 'settings' | 'admin';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -255,6 +257,14 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [dmMessages, setDmMessages] = useState<DecryptedDm[]>([]);
   const [dmInput, setDmInput] = useState('');
   const socialWsRef = React.useRef<WebSocket | null>(null);
+  const [adminToast, setAdminToast] = useState<{ text: string; severity: 'info' | 'warning' } | null>(null);
+  const isAdmin = socialProfile?.username?.toLowerCase() === 'raneesh';
+
+  useEffect(() => {
+    if (activeNav === 'admin' && !isAdmin) {
+      setActiveNav('discover');
+    }
+  }, [activeNav, isAdmin]);
 
   const refreshSocialFriends = useCallback(async () => {
     if (!socialProfile) return;
@@ -390,6 +400,13 @@ export const Lobby: React.FC<LobbyProps> = ({
           setConfirmLogout(false);
           setShowWelcomeAuth(true);
           setSocialFeedback(msg.reason || 'Signed out because this account is active on another device.');
+          return;
+        }
+        if (msg.type === 'admin:toast') {
+          setAdminToast({ text: msg.text, severity: msg.severity });
+          setTimeout(() => {
+            setAdminToast((prev) => (prev?.text === msg.text ? null : prev));
+          }, 8000);
           return;
         }
         if (msg.type === 'friend:presence') {
@@ -2017,6 +2034,30 @@ export const Lobby: React.FC<LobbyProps> = ({
 
         {activeNav === 'settings' && (
           <section className="space-y-5 animate-tab-enter">
+            {isAdmin && (
+              <div className="syncwave-hero-border rounded-3xl">
+                <div className="syncwave-card rounded-[calc(1.5rem-1px)] p-4 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#00E5FF] to-indigo-500 flex items-center justify-center text-[#080C16] shrink-0">
+                      <ShieldAlert className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-white truncate">Admin Console (@raneesh)</p>
+                      <p className="text-[11px] text-slate-400 truncate">
+                        Manage live rooms, users, bans &amp; broadcasts
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveNav('admin')}
+                    className="px-3.5 py-2 rounded-xl syncwave-cyan-btn text-xs font-semibold shrink-0"
+                  >
+                    Open →
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Premium Profile Hero Card */}
             <div className="syncwave-hero-border rounded-3xl p-5 space-y-4 shadow-lg">
               <div className="flex items-center gap-4">
@@ -2815,16 +2856,44 @@ export const Lobby: React.FC<LobbyProps> = ({
             </section>
           );
         })()}
+
+        {activeNav === 'admin' && isAdmin && socialProfile && (
+          <section className="animate-tab-enter">
+            <AdminPanel socialProfile={socialProfile} />
+          </section>
+        )}
       </main>
+
+      {adminToast && (
+        <div className="fixed top-16 inset-x-0 z-40 px-4 pointer-events-none">
+          <div
+            className={`max-w-lg mx-auto rounded-2xl px-4 py-3 shadow-2xl border backdrop-blur-xl flex items-center justify-between gap-3 pointer-events-auto ${
+              adminToast.severity === 'warning'
+                ? 'bg-amber-500/20 border-amber-500/45 text-amber-100'
+                : 'bg-[#0B1220]/95 border-[#00E5FF]/40 text-white'
+            }`}
+          >
+            <p className="text-xs font-medium leading-snug">{adminToast.text}</p>
+            <button
+              type="button"
+              onClick={() => setAdminToast(null)}
+              className="p-1 rounded-lg hover:bg-white/10 text-slate-300 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Navigation Bar */}
       <nav className="fixed bottom-0 inset-x-0 z-30 bg-[#0B101D]/95 backdrop-blur-xl border-t border-white/[0.08] pb-[env(safe-area-inset-bottom)]">
-        <div className="max-w-3xl mx-auto grid grid-cols-4 py-2">
+        <div className={`max-w-3xl mx-auto grid ${isAdmin ? 'grid-cols-5' : 'grid-cols-4'} py-2`}>
           {[
             { id: 'discover' as const, label: 'Discover', icon: Compass },
             { id: 'parties' as const, label: 'My Parties', icon: Calendar },
             { id: 'friends' as const, label: 'Friends', icon: Users },
             { id: 'settings' as const, label: 'Settings', icon: Settings },
+            ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: ShieldAlert }] : []),
           ].map((tab) => {
             const Icon = tab.icon;
             const active = activeNav === tab.id;

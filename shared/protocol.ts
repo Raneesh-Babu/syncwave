@@ -469,4 +469,10 @@ export type ServerMessage =
       roomName: string;
       secret?: string;
       chatOnly?: boolean;
+    }
+  | {
+      type: 'admin:toast';
+      text: string;
+      severity: 'info' | 'warning';
+      timestamp: number;
     };

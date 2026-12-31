@@ -7,6 +7,15 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.56',
+    date: '31/12/2026',
+    title: 'Admin Console (@raneesh Only)',
+    items: [
+      'Added an @raneesh-only Admin Console (server-verified via userToken + activeSessionId) with Overview KPIs, Live Rooms inspector/kick/end controls, User moderation (disconnect, ban/unban, delete), and Global Broadcasts.',
+      'Enforced strict metadata-only projection (zero E2EE messages, passphrases, or tokens exposed) plus [ADMIN_AUDIT] logging and @raneesh self-protection.',
+    ],
+  },
+  {
     version: 'v3.55',
     date: '31/12/2026',
     title: 'Safe 4-Digit Kick PIN, Ghost Member Fix & Friend Action Confirmations',

@@ -16,6 +16,7 @@ import {
 } from '../src/lib/syncEngine.ts';
 import { extractGoogleDriveFileId, extractYouTubeVideoId, parseMediaUrl } from '../src/lib/mediaUtils.ts';
 import { RoomManager } from '../server/roomManager.ts';
+import { SocialStore } from '../server/socialStore.ts';
 
 describe('E2EE Cryptography', () => {
   it('derives matching keys and fingerprints for identical passphrases and encrypts/decrypts with AAD', async () => {
@@ -142,5 +143,82 @@ describe('Subtitles & E2EE Attachments', () => {
     expect(decoded.text).toBe('Look at this');
     expect(decoded.imageDataUrl).toBe('data:image/webp;base64,AAAA');
     expect(decoded.imageName).toBe('snap.webp');
+  });
+});
+
+describe('Admin Panel (@raneesh) Security & Snapshots', () => {
+  it('redacts sensitive room fields in listAdminRooms and clears empty stale rooms', async () => {
+    const rm = new RoomManager();
+    const verifier = await deriveAuthVerifier('top-secret-room-pass');
+    const priv = rm.createRoom({ name: 'Private Test', visibility: 'private', authVerifier: verifier });
+    priv.kickedPins.set('tok_1', '1234');
+    priv.kickedTokens.add('tok_1');
+
+    const snapshots = rm.listAdminRooms();
+    expect(snapshots).toHaveLength(1);
+    const snap = snapshots[0] as Record<string, unknown>;
+    expect(snap.id).toBe(priv.id);
+    expect(snap.authVerifierHash).toBeUndefined();
+    expect(snap.kickedPins).toBeUndefined();
+    expect(snap.kickedTokens).toBeUndefined();
+    expect(snap.recentFeed).toBeUndefined();
+    expect(snap.recentEnvelopes).toBeUndefined();
+
+    const cleared = rm.clearStaleRooms();
+    expect(cleared).toEqual([priv.id]);
+    expect(rm.getRoom(priv.id)).toBeUndefined();
+  });
+
+  it('enforces strict @raneesh session validation, self-ban protection, and user redaction', async () => {
+    const store = new SocialStore();
+    const dummyJwk = { kty: 'EC', crv: 'P-256', x: 'a', y: 'b' };
+    const raneeshReg = await store.registerUser({
+      username: 'raneesh',
+      userToken: 'tok_raneesh_1234567890',
+      displayName: 'Raneesh',
+      publicKeyJwk: dummyJwk,
+    });
+    const bobReg = await store.registerUser({
+      username: 'bob_user',
+      userToken: 'tok_bob_1234567890',
+      displayName: 'Bob',
+      publicKeyJwk: dummyJwk,
+    });
+    expect(raneeshReg.ok && bobReg.ok).toBe(true);
+    if (!raneeshReg.ok || !bobReg.ok) return;
+
+    // validateAdminSession must fail closed when sessionId is missing or mismatched
+    expect(store.validateAdminSession(raneeshReg.user, undefined)).toBe(false);
+    expect(store.validateAdminSession(raneeshReg.user, 'wrong-session')).toBe(false);
+    expect(store.validateAdminSession(raneeshReg.user, raneeshReg.user.activeSessionId)).toBe(true);
+
+    // Self-ban protection for @raneesh
+    expect(store.setBanned('raneesh', true)).toBe(false);
+    expect(store.isBanned('raneesh')).toBe(false);
+
+    // Can ban and block registration for normal users
+    expect(store.setBanned('bob_user', true)).toBe(true);
+    expect(store.isBanned('bob_user')).toBe(true);
+    const blockedReg = await store.registerUser({
+      username: 'bob_user',
+      userToken: 'tok_bob_new_1234567890',
+      displayName: 'Bob',
+      publicKeyJwk: dummyJwk,
+    });
+    expect(blockedReg.ok).toBe(false);
+
+    // Admin user listing must never leak userToken or activeSessionId
+    const list = store.listAdminUsers();
+    for (const u of list.users as Array<Record<string, unknown>>) {
+      expect(u.userToken).toBeUndefined();
+      expect(u.activeSessionId).toBeUndefined();
+    }
+
+    // purgeInactiveUsers must exempt @raneesh
+    raneeshReg.user.lastSeen = Date.now() - 40 * 24 * 60 * 60 * 1000;
+    bobReg.user.lastSeen = Date.now() - 40 * 24 * 60 * 60 * 1000;
+    const purged = await store.purgeInactiveUsers(30 * 24 * 60 * 60 * 1000);
+    expect(purged.map((p) => p.username)).toEqual(['bob_user']);
+    expect(store.getUserByUsername('raneesh')).toBeDefined();
   });
 });

@@ -523,4 +523,101 @@ export class RoomManager {
       peer.ws.send(JSON.stringify(message));
     }
   }
+
+  getAllRooms(): Room[] {
+    return Array.from(this.rooms.values());
+  }
+
+  getRoomsSummary() {
+    let publicCount = 0;
+    let privateCount = 0;
+    let friendChatCount = 0;
+    let totalPeers = 0;
+    let totalWaiting = 0;
+    for (const room of this.rooms.values()) {
+      if (room.participantUsernames) friendChatCount += 1;
+      else if (room.visibility === 'public') publicCount += 1;
+      else privateCount += 1;
+      totalPeers += room.peers.size;
+      totalWaiting += room.waitingPeers.size;
+    }
+    return {
+      total: this.rooms.size,
+      public: publicCount,
+      private: privateCount,
+      friendChat: friendChatCount,
+      totalPeers,
+      totalWaiting,
+      scheduledCount: this.scheduled.length,
+    };
+  }
+
+  listAdminRooms() {
+    return Array.from(this.rooms.values())
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((room) => ({
+        id: room.id,
+        name: room.name,
+        visibility: room.visibility,
+        roomMode: room.settings.roomMode,
+        isFriendChat: Boolean(room.participantUsernames),
+        participantUsernames: room.participantUsernames ? [...room.participantUsernames] : undefined,
+        createdAt: room.createdAt,
+        hostId: room.hostId,
+        partyStarted: room.partyStarted,
+        roomLocked: room.settings.roomLocked,
+        maxViewers: room.participantUsernames ? 2 : room.settings.maxViewers,
+        sourceType: room.playbackState.sourceType,
+        sourceTitle: room.playbackState.sourceTitle,
+        isPlaying: room.playbackState.isPlaying,
+        viewerCount: room.peers.size,
+        waitingCount: room.waitingPeers.size,
+        kickedCount: room.kickedTokens.size,
+        peers: Array.from(room.peers.values()).map((p) => ({
+          id: p.id,
+          displayName: p.displayName,
+          username: p.username,
+          isHost: p.id === room.hostId,
+          rttMs: p.rttMs,
+          syncStatus: p.syncStatus,
+          joinedAt: p.joinedAt,
+        })),
+        waitingPeers: Array.from(room.waitingPeers.values()).map((w) => ({
+          id: w.id,
+          displayName: w.displayName,
+          username: w.username,
+          reason: w.reason,
+        })),
+      }));
+  }
+
+  clearStaleRooms(maxEmptyAgeMs = 0): string[] {
+    const now = Date.now();
+    const clearedIds: string[] = [];
+    for (const room of Array.from(this.rooms.values())) {
+      if (room.peers.size > 0) continue;
+      const hasPending = Boolean(
+        (room.pendingEnvelopes && room.pendingEnvelopes.size > 0) ||
+          (room.recentEnvelopes && room.recentEnvelopes.length > 0),
+      );
+      if (hasPending) continue;
+      if (maxEmptyAgeMs > 0 && now - room.createdAt < maxEmptyAgeMs) continue;
+      this.destroyRoom(room.id);
+      clearedIds.push(room.id);
+    }
+    return clearedIds;
+  }
+
+  findPeersByUsername(username: string): Array<{ room: Room; peer: PeerConnection }> {
+    const clean = username.toLowerCase().trim();
+    const matches: Array<{ room: Room; peer: PeerConnection }> = [];
+    for (const room of this.rooms.values()) {
+      for (const peer of room.peers.values()) {
+        if (peer.username === clean) {
+          matches.push({ room, peer });
+        }
+      }
+    }
+    return matches;
+  }
 }

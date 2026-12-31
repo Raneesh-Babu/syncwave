@@ -112,6 +112,13 @@ const apiLimiter = rateLimit({
   legacyHeaders: false,
 });
 
+const adminLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 const strictRoomLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 25,
@@ -879,6 +886,284 @@ app.post('/api/push/unsubscribe', async (req, res) => {
   res.json({ ok: true });
 });
 
+// ==========================================
+// Admin Panel API (@raneesh only)
+// ==========================================
+function adminAudit(action: string, target: string, ip: string | undefined, outcome: string) {
+  console.log(
+    `[ADMIN_AUDIT] ts=${new Date().toISOString()} admin=@raneesh action=${action} target=${target} ip=${ip || 'unknown'} outcome=${outcome}`,
+  );
+}
+
+function requireAdmin(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const authHeader = req.header('authorization') || '';
+  const userToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const sessionId = (req.header('x-session-id') || '').trim();
+  const user = userToken ? socialStore.getUserByToken(userToken) : undefined;
+  if (!user) {
+    res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+  if (user.username !== 'raneesh') {
+    res.status(403).json({ error: 'Admin access is restricted to @raneesh.' });
+    return;
+  }
+  if (!socialStore.validateAdminSession(user, sessionId)) {
+    res.status(401).json({ error: 'Invalid or expired admin session.' });
+    return;
+  }
+  next();
+}
+
+function disconnectSocialAndRoomUser(cleanUsername: string, reason: string) {
+  let disconnectedSockets = 0;
+  const sockets = onlineSocialSockets.get(cleanUsername);
+  if (sockets) {
+    for (const sock of Array.from(sockets)) {
+      if (sock.readyState === 1) {
+        sock.send(JSON.stringify({ type: 'social:kicked', reason }));
+        sock.close(4003, reason);
+      }
+      disconnectedSockets += 1;
+    }
+    onlineSocialSockets.delete(cleanUsername);
+  }
+  while (socialStore.isOnline(cleanUsername)) {
+    socialStore.markOffline(cleanUsername);
+  }
+  broadcastPresenceToFriends(cleanUsername, false);
+
+  let kickedPeers = 0;
+  for (const { room, peer } of roomManager.findPeersByUsername(cleanUsername)) {
+    roomManager.sendToPeer(peer, { type: 'room:kicked', reason });
+    try {
+      peer.ws.close(4003, reason);
+    } catch {
+      // ignore
+    }
+    roomManager.removePeer(room, peer.id, true);
+    if (roomManager.getRoom(room.id)) {
+      broadcastParticipants(room);
+    }
+    kickedPeers += 1;
+  }
+  return { disconnectedSockets, kickedPeers };
+}
+
+app.use('/api/admin', adminLimiter, requireAdmin);
+
+app.get('/api/admin/overview', (_req, res) => {
+  let onlineSocialSocketsTotal = 0;
+  for (const set of onlineSocialSockets.values()) onlineSocialSocketsTotal += set.size;
+  res.json({
+    serverTime: Date.now(),
+    uptimeSeconds: Math.floor(process.uptime()),
+    nodeVersion: process.version,
+    memoryUsage: process.memoryUsage(),
+    wsClientsTotal: wss.clients.size,
+    onlineSocialSocketsTotal,
+    linkPreviewCacheSize: linkPreviewCache.size,
+    roomsSummary: roomManager.getRoomsSummary(),
+    socialSummary: socialStore.getAdminSummary(),
+  });
+});
+
+app.get('/api/admin/rooms', (_req, res) => {
+  res.json({
+    rooms: roomManager.listAdminRooms(),
+    scheduled: roomManager.listScheduled(),
+  });
+});
+
+app.post('/api/admin/rooms/clear-stale', (req, res) => {
+  const { maxEmptyAgeMs } = (req.body || {}) as { maxEmptyAgeMs?: number };
+  const clearedIds = roomManager.clearStaleRooms(
+    typeof maxEmptyAgeMs === 'number' && maxEmptyAgeMs > 0 ? maxEmptyAgeMs : 0,
+  );
+  adminAudit('clear_stale_rooms', String(clearedIds.length), req.ip, 'ok');
+  res.json({ ok: true, clearedCount: clearedIds.length, clearedIds });
+});
+
+app.post('/api/admin/rooms/:id/end', (req, res) => {
+  const room = roomManager.getRoom(req.params.id);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  const reason = sanitizeText((req.body as { reason?: string } | undefined)?.reason, 120, 'Room closed by administrator.');
+  roomManager.broadcast(room, { type: 'room:ended', reason });
+  for (const peer of room.peers.values()) {
+    try {
+      peer.ws.close(4000, reason);
+    } catch {
+      // ignore
+    }
+  }
+  for (const w of room.waitingPeers.values()) {
+    try {
+      if (w.ws.readyState === 1) w.ws.close(4000, reason);
+    } catch {
+      // ignore
+    }
+  }
+  roomManager.destroyRoom(room.id);
+  adminAudit('end_room', req.params.id, req.ip, 'ok');
+  res.json({ ok: true, roomId: req.params.id });
+});
+
+app.post('/api/admin/rooms/:id/peers/:peerId/kick', (req, res) => {
+  const room = roomManager.getRoom(req.params.id);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  const peer = room.peers.get(req.params.peerId);
+  if (!peer) {
+    res.status(404).json({ error: 'Participant not found.' });
+    return;
+  }
+  if (peer.username === 'raneesh') {
+    res.status(400).json({ error: 'Cannot kick @raneesh via admin action.' });
+    return;
+  }
+  const reason = sanitizeText((req.body as { reason?: string } | undefined)?.reason, 120, 'Removed by administrator.');
+  room.kickedTokens.add(peer.clientToken);
+  room.admittedTokens.delete(peer.clientToken);
+  roomManager.sendToPeer(peer, { type: 'room:kicked', reason });
+  try {
+    peer.ws.close(4003, reason);
+  } catch {
+    // ignore
+  }
+  roomManager.removePeer(room, peer.id, true);
+  if (roomManager.getRoom(room.id)) {
+    broadcastParticipants(room);
+  }
+  adminAudit('kick_peer', `${req.params.id}:${req.params.peerId}`, req.ip, 'ok');
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/scheduled/:id', (req, res) => {
+  const ok = roomManager.deleteScheduled(req.params.id);
+  if (!ok) {
+    res.status(404).json({ error: 'Scheduled party not found.' });
+    return;
+  }
+  adminAudit('delete_scheduled', req.params.id, req.ip, 'ok');
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/users', (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  const onlineOnly = req.query.onlineOnly === 'true';
+  const bannedOnly = req.query.bannedOnly === 'true';
+  const pushOnly = req.query.pushOnly === 'true';
+  const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
+  const offset = typeof req.query.offset === 'string' ? Number(req.query.offset) : 0;
+  res.json(
+    socialStore.listAdminUsers({
+      q,
+      onlineOnly,
+      bannedOnly,
+      pushOnly,
+      limit: Number.isFinite(limit) ? limit : 100,
+      offset: Number.isFinite(offset) ? offset : 0,
+    }),
+  );
+});
+
+app.post('/api/admin/users/:username/disconnect', (req, res) => {
+  const target = req.params.username.toLowerCase().trim().replace(/^@/, '');
+  if (!target || target === 'raneesh') {
+    res.status(400).json({ error: 'Cannot disconnect @raneesh.' });
+    return;
+  }
+  const reason = sanitizeText((req.body as { reason?: string } | undefined)?.reason, 120, 'Disconnected by administrator.');
+  const result = disconnectSocialAndRoomUser(target, reason);
+  adminAudit('disconnect_user', target, req.ip, 'ok');
+  res.json({ ok: true, username: target, ...result });
+});
+
+app.post('/api/admin/users/:username/ban', (req, res) => {
+  const target = req.params.username.toLowerCase().trim().replace(/^@/, '');
+  if (!target || target === 'raneesh') {
+    res.status(400).json({ error: 'Cannot ban @raneesh.' });
+    return;
+  }
+  const { banned = true, reason } = (req.body || {}) as { banned?: boolean; reason?: string };
+  const updated = socialStore.setBanned(target, Boolean(banned));
+  if (!updated) {
+    res.status(400).json({ error: 'Invalid username.' });
+    return;
+  }
+  if (banned) {
+    disconnectSocialAndRoomUser(target, sanitizeText(reason, 120, 'Your account has been suspended by the administrator.'));
+  }
+  adminAudit(banned ? 'ban_user' : 'unban_user', target, req.ip, 'ok');
+  res.json({ ok: true, username: target, banned: Boolean(banned) });
+});
+
+app.delete('/api/admin/users/:username', async (req, res) => {
+  const target = req.params.username.toLowerCase().trim().replace(/^@/, '');
+  if (!target || target === 'raneesh') {
+    res.status(400).json({ error: 'Cannot delete @raneesh.' });
+    return;
+  }
+  const user = socialStore.getUserByUsername(target);
+  if (!user) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  const friendUsernames = socialStore.getFriendsForUser(target).map((f) => f.username);
+  disconnectSocialAndRoomUser(target, 'Account deleted by administrator.');
+  const deleted = await socialStore.deleteAccount(user.userToken);
+  for (const fName of friendUsernames) {
+    sendToSocialUser(fName, { type: 'friend:update' });
+  }
+  adminAudit('delete_user', target, req.ip, deleted ? 'ok' : 'not_found');
+  res.json({ ok: true, deleted });
+});
+
+app.post('/api/admin/broadcast', (req, res) => {
+  const { text, target = 'all', severity = 'info' } = (req.body || {}) as {
+    text?: string;
+    target?: 'all' | 'rooms' | 'social';
+    severity?: 'info' | 'warning';
+  };
+  const cleanText = sanitizeText(text, 240);
+  if (!cleanText) {
+    res.status(400).json({ error: 'Broadcast message cannot be empty.' });
+    return;
+  }
+  const timestamp = Date.now();
+  let roomsReached = 0;
+  let socketsReached = 0;
+  if (target === 'all' || target === 'rooms') {
+    for (const room of roomManager.getAllRooms()) {
+      roomManager.broadcast(room, { type: 'system:notice', text: cleanText, timestamp });
+      roomsReached += 1;
+    }
+  }
+  if (target === 'all' || target === 'social') {
+    const payload = JSON.stringify({
+      type: 'admin:toast',
+      text: cleanText,
+      severity: severity === 'warning' ? 'warning' : 'info',
+      timestamp,
+    });
+    for (const set of onlineSocialSockets.values()) {
+      for (const sock of set) {
+        if (sock.readyState === 1) {
+          sock.send(payload);
+          socketsReached += 1;
+        }
+      }
+    }
+  }
+  adminAudit('broadcast', target, req.ip, `rooms=${roomsReached},sockets=${socketsReached}`);
+  res.json({ ok: true, roomsReached, socketsReached });
+});
+
 // Serve static frontend in production
 if (IS_PROD) {
   const distDir = path.resolve(__dirname, '../dist');
@@ -1039,6 +1324,15 @@ wss.on('connection', (ws: WebSocket, req) => {
     if (msg.type === 'social:auth') {
       const user = socialStore.getUserByToken(msg.userToken);
       if (user && user.username === msg.username.toLowerCase().trim()) {
+        if (socialStore.isBanned(user.username)) {
+          ws.send(
+            JSON.stringify({
+              type: 'social:kicked',
+              reason: 'Your account has been suspended by the administrator.',
+            }),
+          );
+          return;
+        }
         if (!socialStore.validateSession(user, msg.sessionId)) {
           ws.send(
             JSON.stringify({
