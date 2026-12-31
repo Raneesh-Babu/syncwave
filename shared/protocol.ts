@@ -139,6 +139,7 @@ export type ClientMessage =
       displayName: string;
       authVerifier?: string;
       clientToken?: string;
+      kickPin?: string;
     }
   | {
       type: 'sync:ping';
@@ -189,6 +190,7 @@ export type ClientMessage =
   | {
       type: 'room:kick';
       targetId: string;
+      kickPin?: string;
     }
   | {
       type: 'room:admit';
@@ -342,6 +344,8 @@ export type ServerMessage =
       type: 'room:waiting';
       reason: 'full' | 'removed';
       message: string;
+      pinRequired?: boolean;
+      pinError?: string;
     }
   | {
       type: 'room:knock-request';

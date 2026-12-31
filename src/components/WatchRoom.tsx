@@ -175,7 +175,16 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   >(() => new Map());
   const typingTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [isBookmarked, setIsBookmarked] = useState(false);
-  const [waitingState, setWaitingState] = useState<{ reason: 'full' | 'removed'; message: string } | null>(null);
+  const [waitingState, setWaitingState] = useState<{
+    reason: 'full' | 'removed';
+    message: string;
+    pinRequired?: boolean;
+    pinError?: string;
+  } | null>(null);
+  const [rejoinPinDraft, setRejoinPinDraft] = useState('');
+  const [pendingKickTarget, setPendingKickTarget] = useState<{ id: string; name: string } | null>(null);
+  const [kickPinDraft, setKickPinDraft] = useState('');
+  const authVerifierRef = useRef<string | undefined>(undefined);
   const [knockRequests, setKnockRequests] = useState<
     Array<{ waitingId: string; displayName: string; reason: 'full' | 'removed' }>
   >([]);
@@ -478,6 +487,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             );
           }
 
+          authVerifierRef.current = authVerifier;
           ws.send(
             JSON.stringify({
               type: 'room:join',
@@ -622,7 +632,12 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             }
 
             case 'room:waiting': {
-              setWaitingState({ reason: msg.reason, message: msg.message });
+              setWaitingState({
+                reason: msg.reason,
+                message: msg.message,
+                pinRequired: msg.pinRequired,
+                pinError: msg.pinError,
+              });
               break;
             }
 
@@ -1751,10 +1766,50 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           </div>
           <div>
             <h2 className="text-base font-bold text-white">
-              {waitingState.reason === 'removed' ? 'Waiting for Host Approval' : 'Party is Currently Full'}
+              {waitingState.reason === 'removed' ? 'Waiting for Approval' : 'Party is Currently Full'}
             </h2>
             <p className="text-xs text-slate-400 mt-1">{waitingState.message}</p>
           </div>
+          {waitingState.reason === 'removed' && waitingState.pinRequired && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!/^\d{4}$/.test(rejoinPinDraft.trim())) return;
+                sendWs({
+                  type: 'room:join',
+                  roomId,
+                  displayName,
+                  authVerifier: authVerifierRef.current,
+                  clientToken: clientTokenRef.current,
+                  kickPin: rejoinPinDraft.trim(),
+                });
+              }}
+              className="space-y-2.5 text-left"
+            >
+              <label className="block text-[11px] font-medium text-slate-300">
+                Have the 4-digit Safe PIN? Enter it to rejoin immediately:
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={rejoinPinDraft}
+                onChange={(e) => setRejoinPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="••••"
+                className="w-full text-center tracking-[0.5em] font-mono text-base bg-[#0A0F1C] border border-white/15 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2.5 text-white outline-none"
+              />
+              {waitingState.pinError && (
+                <p className="text-[11px] text-rose-400">{waitingState.pinError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={!/^\d{4}$/.test(rejoinPinDraft)}
+                className="w-full py-2.5 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold"
+              >
+                Rejoin with PIN
+              </button>
+            </form>
+          )}
           <button
             type="button"
             onClick={handleLeaveAndWipe}
@@ -2632,7 +2687,11 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             onToggleReady={(isReady) => sendWs({ type: 'room:ready', isReady })}
             onResetReady={() => sendWs({ type: 'room:ready-reset' })}
             onTransferHost={(targetId) => sendWs({ type: 'room:transfer-host', targetId })}
-            onKickPeer={(targetId) => sendWs({ type: 'room:kick', targetId })}
+            onKickPeer={(targetId) => {
+              const target = participants.find((p) => p.id === targetId);
+              setKickPinDraft('');
+              setPendingKickTarget({ id: targetId, name: target?.displayName || 'User' });
+            }}
             onAddQueueItem={(item) => sendWs({ type: 'queue:add', item })}
             onRemoveQueueItem={(itemId) => sendWs({ type: 'queue:remove', itemId })}
             onPlayQueueItem={(itemId) => sendWs({ type: 'queue:play', itemId })}
@@ -2659,7 +2718,11 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           audioMode={audioMode}
           onToggleAudioMode={() => setAudioMode((v) => !v)}
           onTransferHost={(targetId) => sendWs({ type: 'room:transfer-host', targetId })}
-          onKickPeer={(targetId) => sendWs({ type: 'room:kick', targetId })}
+          onKickPeer={(targetId) => {
+            const target = participants.find((p) => p.id === targetId);
+            setKickPinDraft('');
+            setPendingKickTarget({ id: targetId, name: target?.displayName || 'User' });
+          }}
           settings={settings}
           participants={participants}
           playbackState={playbackState}
@@ -2689,8 +2752,66 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         />
       )}
 
+      {/* Safe 4-Digit Kick PIN Modal */}
+      {pendingKickTarget && (
+        <div className="fixed inset-0 z-[60] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!/^\d{4}$/.test(kickPinDraft)) return;
+              sendWs({
+                type: 'room:kick',
+                targetId: pendingKickTarget.id,
+                kickPin: kickPinDraft,
+              });
+              setPendingKickTarget(null);
+              setKickPinDraft('');
+            }}
+            className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 border border-white/10 shadow-2xl"
+          >
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                Remove {pendingKickTarget.name}?
+              </h3>
+              <p className="text-xs text-slate-400 mt-1">
+                Set a safe 4-digit PIN. If {pendingKickTarget.name} knows this PIN, they can rejoin without waiting for approval.
+              </p>
+            </div>
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              autoFocus
+              value={kickPinDraft}
+              onChange={(e) => setKickPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              placeholder="Enter 4-digit PIN"
+              className="w-full text-center tracking-[0.4em] font-mono text-base bg-[#0A0F1C] border border-white/15 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2.5 text-white outline-none"
+            />
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingKickTarget(null);
+                  setKickPinDraft('');
+                }}
+                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!/^\d{4}$/.test(kickPinDraft)}
+                className="flex-1 py-2.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-40 text-xs font-semibold text-rose-200"
+              >
+                Remove
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Host Admit / Swap-to-Admit Modal */}
-      {isHost && knockRequests.length > 0 && (() => {
+      {hasHostPowers && knockRequests.length > 0 && (() => {
         const req = knockRequests[0];
         const isFull = Boolean(settings.maxViewers && participants.length >= settings.maxViewers);
         const removablePeers = participants.filter((p) => p.id !== myId);

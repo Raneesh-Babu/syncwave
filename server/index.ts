@@ -737,6 +737,7 @@ app.post('/api/friends/unfriend', async (req, res) => {
   }
   const cleanTarget = (targetUsername || '').toLowerCase().trim().replace(/^@/, '');
   await socialStore.unfriendUser(me, cleanTarget);
+  roomManager.resetFriendChatKickState(me.username, cleanTarget);
   sendToSocialUser(me.username, { type: 'friend:update' });
   sendToSocialUser(cleanTarget, { type: 'friend:update' });
   res.json({ ok: true });
@@ -1165,11 +1166,41 @@ wss.on('connection', (ws: WebSocket, req) => {
 
       const effectiveMaxViewers = room.participantUsernames ? 2 : room.settings.maxViewers;
       const token = sanitizeText(msg.clientToken ?? '', 64) || nanoid(12);
-      const wasKicked = room.kickedTokens.has(token);
+
+      // Deduplicate any stale/ghost socket for the same clientToken or socialUsername
+      // before checking capacity so reconnects never create duplicate peers in 1-on-1 chats.
+      if (roomManager.deduplicatePeer(room, token, socialUsername ?? undefined)) {
+        broadcastParticipants(room);
+      }
+
+      let wasKicked =
+        room.kickedTokens.has(token) ||
+        Boolean(socialUsername && room.kickedUsernames.has(socialUsername));
+      const expectedPin =
+        room.kickedPins.get(token) ||
+        (socialUsername ? room.kickedPins.get(`user:${socialUsername}`) : undefined);
+      const providedPin = typeof msg.kickPin === 'string' ? msg.kickPin.trim() : '';
+
+      if (wasKicked && expectedPin && providedPin === expectedPin) {
+        room.kickedTokens.delete(token);
+        room.kickedPins.delete(token);
+        if (socialUsername) {
+          room.kickedUsernames.delete(socialUsername);
+          room.kickedPins.delete(`user:${socialUsername}`);
+        }
+        wasKicked = false;
+      }
+
       const wasAdmitted = room.admittedTokens.has(token);
       const isFull = Boolean(effectiveMaxViewers && room.peers.size >= effectiveMaxViewers);
+      const blockedByCapacity = room.participantUsernames ? isFull : !wasAdmitted && isFull;
 
-      if (wasKicked || (!wasAdmitted && isFull)) {
+      if (wasKicked || blockedByCapacity) {
+        for (const [existingWId, existingWaiting] of Array.from(room.waitingPeers.entries())) {
+          if (existingWaiting.ws === ws || existingWaiting.clientToken === token) {
+            room.waitingPeers.delete(existingWId);
+          }
+        }
         const wId = nanoid(10);
         const reason: 'full' | 'removed' = wasKicked ? 'removed' : 'full';
         room.waitingPeers.set(wId, {
@@ -1187,8 +1218,15 @@ wss.on('connection', (ws: WebSocket, req) => {
             type: 'room:waiting',
             reason,
             message: wasKicked
-              ? 'You were removed earlier. Waiting for the host to admit you…'
+              ? expectedPin
+                ? 'You were removed. Enter the 4-digit PIN to rejoin immediately, or wait for approval.'
+                : 'You were removed earlier. Waiting for the host to admit you…'
               : `Party is full (${effectiveMaxViewers}/${effectiveMaxViewers}). Waiting for the host to admit you…`,
+            pinRequired: Boolean(wasKicked && expectedPin),
+            pinError:
+              wasKicked && expectedPin && providedPin
+                ? 'Incorrect 4-digit PIN. Try again or wait for approval.'
+                : undefined,
           }),
         );
         if (room.participantUsernames) {
@@ -1560,15 +1598,29 @@ wss.on('connection', (ws: WebSocket, req) => {
       case 'room:kick': {
         if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         if (msg.targetId === currentPeer.id) return;
+        const cleanPin = typeof msg.kickPin === 'string' ? msg.kickPin.trim() : '';
+        if (!/^\d{4}$/.test(cleanPin)) {
+          roomManager.sendToPeer(currentPeer, {
+            type: 'room:error',
+            code: 'INVALID_PIN',
+            message: 'Please enter a valid 4-digit PIN before removing.',
+          });
+          return;
+        }
         const target = currentRoom.peers.get(msg.targetId);
         if (!target) return;
         currentRoom.kickedTokens.add(target.clientToken);
         currentRoom.admittedTokens.delete(target.clientToken);
+        currentRoom.kickedPins.set(target.clientToken, cleanPin);
+        if (target.username) {
+          currentRoom.kickedUsernames.add(target.username);
+          currentRoom.kickedPins.set(`user:${target.username}`, cleanPin);
+        }
         roomManager.sendToPeer(target, {
           type: 'room:kicked',
           reason: currentRoom.participantUsernames
-            ? `Removed by ${currentPeer.displayName}.`
-            : 'Removed by the host.',
+            ? `Removed by ${currentPeer.displayName}. Enter the 4-digit PIN to rejoin.`
+            : 'Removed by the host. Enter the 4-digit PIN to rejoin.',
         });
         target.ws.close(4003, currentRoom.participantUsernames ? 'Removed from chat' : 'Kicked by host');
         break;
@@ -1604,6 +1656,13 @@ wss.on('connection', (ws: WebSocket, req) => {
         }
 
         currentRoom.waitingPeers.delete(waiting.id);
+        currentRoom.kickedTokens.delete(waiting.clientToken);
+        currentRoom.kickedPins.delete(waiting.clientToken);
+        if (waiting.username) {
+          currentRoom.kickedUsernames.delete(waiting.username);
+          currentRoom.kickedPins.delete(`user:${waiting.username}`);
+        }
+        roomManager.deduplicatePeer(currentRoom, waiting.clientToken, waiting.username);
         const admittedPeer = roomManager.addPeer(
           currentRoom,
           waiting.ws,

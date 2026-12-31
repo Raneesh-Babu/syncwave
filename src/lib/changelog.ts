@@ -7,6 +7,17 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.55',
+    date: '31/12/2026',
+    title: 'Safe 4-Digit Kick PIN, Ghost Member Fix & Friend Action Confirmations',
+    items: [
+      'Fixed duplicate ghost member bug in 1-on-1 chats by deduplicating stale WebSocket connections per user/token before capacity checks.',
+      'Added a Safe 4-Digit PIN prompt before kicking someone: kicked users who know the 4-digit PIN can rejoin immediately without waiting for approval.',
+      'Reset active 1-on-1 chat kick/PIN locks on unfriend so unfriending and refriending later works cleanly.',
+      'Added confirmation modals before unfriending or blocking a friend in the Friends list.',
+    ],
+  },
+  {
     version: 'v3.54',
     date: '31/12/2026',
     title: 'Friend Private Chat 2-User Cap, Temporary Kick & Invite Lock',

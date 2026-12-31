@@ -207,6 +207,11 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [claimingUsername, setClaimingUsername] = useState(false);
   const [socialFriends, setSocialFriends] = useState<FriendEntry[]>([]);
   const [blockedUsers, setBlockedUsers] = useState<string[]>([]);
+  const [confirmFriendAction, setConfirmFriendAction] = useState<{
+    type: 'unfriend' | 'block';
+    username: string;
+    displayName?: string;
+  } | null>(null);
   const [settingsAccountMsg, setSettingsAccountMsg] = useState<string | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
@@ -1954,7 +1959,13 @@ export const Lobby: React.FC<LobbyProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void handleUnfriend(friend.username)}
+                              onClick={() =>
+                                setConfirmFriendAction({
+                                  type: 'unfriend',
+                                  username: friend.username,
+                                  displayName: friend.displayName,
+                                })
+                              }
                               className="p-1.5 rounded-xl bg-white/5 hover:bg-amber-500/20 text-slate-400 hover:text-amber-300"
                               title="Unfriend"
                             >
@@ -1962,7 +1973,13 @@ export const Lobby: React.FC<LobbyProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => void handleBlockUser(friend.username, true)}
+                              onClick={() =>
+                                setConfirmFriendAction({
+                                  type: 'block',
+                                  username: friend.username,
+                                  displayName: friend.displayName,
+                                })
+                              }
                               className="p-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-400"
                               title="Block user"
                             >
@@ -3312,6 +3329,52 @@ export const Lobby: React.FC<LobbyProps> = ({
             setShowWelcomeAuth(false);
           }}
         />
+      )}
+      {confirmFriendAction && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 border border-white/10 shadow-2xl">
+            <div>
+              <h3 className="text-sm font-bold text-white">
+                {confirmFriendAction.type === 'block'
+                  ? `Block ${confirmFriendAction.displayName || `@${confirmFriendAction.username}`}?`
+                  : `Unfriend ${confirmFriendAction.displayName || `@${confirmFriendAction.username}`}?`}
+              </h3>
+              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
+                {confirmFriendAction.type === 'block'
+                  ? `Blocking @${confirmFriendAction.username} will remove them from your friends list and prevent them from sending you messages, friend requests, or party invites.`
+                  : `Removing @${confirmFriendAction.username} will clear any active 1-on-1 chat kick/PIN locks. If you add each other as friends again later, everything will work like normal.`}
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmFriendAction(null)}
+                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = confirmFriendAction;
+                  setConfirmFriendAction(null);
+                  if (action.type === 'block') {
+                    void handleBlockUser(action.username, true);
+                  } else {
+                    void handleUnfriend(action.username);
+                  }
+                }}
+                className={`flex-1 py-2.5 rounded-xl text-xs font-semibold border ${
+                  confirmFriendAction.type === 'block'
+                    ? 'bg-rose-500/25 hover:bg-rose-500/35 border-rose-500/40 text-rose-200'
+                    : 'bg-amber-500/25 hover:bg-amber-500/35 border-amber-500/40 text-amber-200'
+                }`}
+              >
+                {confirmFriendAction.type === 'block' ? 'Block User' : 'Unfriend'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {showVersionHistory && (
         <VersionHistoryModal

@@ -67,6 +67,8 @@ export interface Room {
   peers: Map<string, PeerConnection>;
   admittedTokens: Set<string>;
   kickedTokens: Set<string>;
+  kickedUsernames: Set<string>;
+  kickedPins: Map<string, string>;
   waitingPeers: Map<string, WaitingPeer>;
   cleanupTimer?: ReturnType<typeof setTimeout>;
 }
@@ -188,6 +190,8 @@ export class RoomManager {
       peers: new Map(),
       admittedTokens: new Set(),
       kickedTokens: new Set(),
+      kickedUsernames: new Set(),
+      kickedPins: new Map(),
       waitingPeers: new Map(),
     };
 
@@ -257,6 +261,8 @@ export class RoomManager {
       peers: new Map(),
       admittedTokens: new Set(),
       kickedTokens: new Set(),
+      kickedUsernames: new Set(),
+      kickedPins: new Map(),
       waitingPeers: new Map(),
     };
 
@@ -413,6 +419,53 @@ export class RoomManager {
     }
   }
 
+  deduplicatePeer(room: Room, clientToken: string, username?: string): boolean {
+    let removedAny = false;
+    for (const [existingId, existingPeer] of Array.from(room.peers.entries())) {
+      const sameToken = Boolean(clientToken && existingPeer.clientToken === clientToken);
+      const sameUser = Boolean(username && existingPeer.username === username);
+      if (sameToken || sameUser) {
+        try {
+          if (existingPeer.ws.readyState === 1 || existingPeer.ws.readyState === 0) {
+            existingPeer.ws.close(4000, 'Replaced by new connection');
+          }
+        } catch {
+          // ignore close errors
+        }
+        this.removePeer(room, existingId, false);
+        removedAny = true;
+      }
+    }
+    return removedAny;
+  }
+
+  resetFriendChatKickState(userA: string, userB: string): void {
+    const a = userA.toLowerCase().trim();
+    const b = userB.toLowerCase().trim();
+    for (const room of this.rooms.values()) {
+      if (
+        room.participantUsernames &&
+        room.participantUsernames.includes(a) &&
+        room.participantUsernames.includes(b)
+      ) {
+        room.kickedTokens.clear();
+        room.kickedUsernames.clear();
+        room.kickedPins.clear();
+        for (const w of room.waitingPeers.values()) {
+          try {
+            if (w.ws.readyState === 1) w.ws.close(4003, 'Friendship updated');
+          } catch {
+            // ignore
+          }
+        }
+        room.waitingPeers.clear();
+        if (room.peers.size === 0) {
+          this.destroyRoom(room.id);
+        }
+      }
+    }
+  }
+
   destroyRoom(roomId: string): void {
     const room = this.rooms.get(roomId);
     if (!room) return;
@@ -429,6 +482,8 @@ export class RoomManager {
     room.waitingPeers.clear();
     room.admittedTokens.clear();
     room.kickedTokens.clear();
+    room.kickedUsernames.clear();
+    room.kickedPins.clear();
     room.pendingEnvelopes?.clear();
     if (room.recentEnvelopes) room.recentEnvelopes.length = 0;
     if (room.recentFeed) room.recentFeed.length = 0;
