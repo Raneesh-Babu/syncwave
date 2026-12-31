@@ -509,6 +509,11 @@ app.post('/api/rooms', strictRoomLimiter, (req, res) => {
       previewImage?: string;
     };
 
+    if (adminConfig.publicRoomsLocked && (visibility === 'public' || !visibility)) {
+      res.status(503).json({ error: 'Public party creation is temporarily paused by the administrator.' });
+      return;
+    }
+
     const room = roomManager.createRoom({
       name: name ?? (chatOnly ? 'Private Chat' : 'Watch Party'),
       visibility: chatOnly ? 'private' : visibility === 'private' ? 'private' : 'public',
@@ -575,6 +580,11 @@ app.post('/api/users/register', strictRoomLimiter, async (req, res) => {
     displayName?: string;
     publicKeyJwk?: PublicKeyJwk;
   };
+  const cleanCheck = (username || '').toLowerCase().trim();
+  if (adminConfig.registrationsLocked && cleanCheck !== 'raneesh' && !socialStore.getUserByToken(userToken || '')) {
+    res.status(503).json({ error: 'New account registrations are temporarily paused by the administrator.' });
+    return;
+  }
   const result = await socialStore.registerUser({
     username: username || '',
     userToken: userToken || '',
@@ -889,9 +899,32 @@ app.post('/api/push/unsubscribe', async (req, res) => {
 // ==========================================
 // Admin Panel API (@raneesh only)
 // ==========================================
+const adminConfig = {
+  registrationsLocked: false,
+  publicRoomsLocked: false,
+};
+
+interface AdminAuditEntry {
+  ts: string;
+  action: string;
+  target: string;
+  ip: string;
+  outcome: string;
+}
+const adminAuditLog: AdminAuditEntry[] = [];
+
 function adminAudit(action: string, target: string, ip: string | undefined, outcome: string) {
+  const entry: AdminAuditEntry = {
+    ts: new Date().toISOString(),
+    action,
+    target,
+    ip: ip || 'unknown',
+    outcome,
+  };
+  adminAuditLog.unshift(entry);
+  if (adminAuditLog.length > 100) adminAuditLog.length = 100;
   console.log(
-    `[ADMIN_AUDIT] ts=${new Date().toISOString()} admin=@raneesh action=${action} target=${target} ip=${ip || 'unknown'} outcome=${outcome}`,
+    `[ADMIN_AUDIT] ts=${entry.ts} admin=@raneesh action=${action} target=${target} ip=${entry.ip} outcome=${outcome}`,
   );
 }
 
@@ -965,7 +998,58 @@ app.get('/api/admin/overview', (_req, res) => {
     linkPreviewCacheSize: linkPreviewCache.size,
     roomsSummary: roomManager.getRoomsSummary(),
     socialSummary: socialStore.getAdminSummary(),
+    adminConfig: { ...adminConfig },
+    auditLog: adminAuditLog.slice(0, 30),
   });
+});
+
+app.post('/api/admin/config', (req, res) => {
+  const { registrationsLocked, publicRoomsLocked } = (req.body || {}) as {
+    registrationsLocked?: boolean;
+    publicRoomsLocked?: boolean;
+  };
+  if (typeof registrationsLocked === 'boolean') adminConfig.registrationsLocked = registrationsLocked;
+  if (typeof publicRoomsLocked === 'boolean') adminConfig.publicRoomsLocked = publicRoomsLocked;
+  adminAudit(
+    'update_config',
+    `reg=${adminConfig.registrationsLocked},pub=${adminConfig.publicRoomsLocked}`,
+    req.ip,
+    'ok',
+  );
+  res.json({ ok: true, adminConfig: { ...adminConfig } });
+});
+
+app.post('/api/admin/rooms/:id/unlock', (req, res) => {
+  const room = roomManager.getRoom(req.params.id);
+  if (!room) {
+    res.status(404).json({ error: 'Room not found.' });
+    return;
+  }
+  room.settings.roomLocked = false;
+  broadcastParticipants(room);
+  roomManager.broadcast(room, {
+    type: 'system:notice',
+    text: 'Room was unlocked by administrator.',
+    timestamp: Date.now(),
+  });
+  adminAudit('unlock_room', req.params.id, req.ip, 'ok');
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/users/:username/test-push', async (req, res) => {
+  const target = req.params.username.toLowerCase().trim().replace(/^@/, '');
+  if (!target) {
+    res.status(400).json({ error: 'Invalid username.' });
+    return;
+  }
+  await socialStore.sendPushToUser(target, {
+    title: 'SyncWave Admin Test',
+    body: 'Push notifications are active on this device.',
+    url: '/',
+    tag: `admin-test-${Date.now()}`,
+  });
+  adminAudit('test_push', target, req.ip, 'ok');
+  res.json({ ok: true });
 });
 
 app.get('/api/admin/rooms', (_req, res) => {
@@ -1542,6 +1626,21 @@ wss.on('connection', (ws: WebSocket, req) => {
           }
         }
         return;
+      }
+
+      for (const [existingWId, existingWaiting] of Array.from(room.waitingPeers.entries())) {
+        if (
+          existingWaiting.ws === ws ||
+          existingWaiting.clientToken === token ||
+          (socialUsername && existingWaiting.username === socialUsername)
+        ) {
+          room.waitingPeers.delete(existingWId);
+          roomManager.broadcast(room, { type: 'room:knock-resolved', waitingId: existingWId });
+        }
+      }
+      if (waitingRoom?.id === room.id) {
+        waitingRoom = null;
+        waitingId = null;
       }
 
       const peer = roomManager.addPeer(room, ws, msg.displayName, token);

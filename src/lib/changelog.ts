@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.58',
+    date: '31/12/2026',
+    title: 'Knock Modal Auto-Close on PIN Rejoin, Full-Screen Modal Backdrop & Admin Controls',
+    items: [
+      'Auto-resolves and closes the Join Request approval modal when a kicked friend rejoins a 1-on-1 chat using the 4-digit Safe PIN.',
+      'Fixed Admin Console confirmation modal backdrop by portaling to document.body so it dims and blurs the full viewport over header and bottom navigation.',
+      'Added Maintenance Lock toggles (pause new registrations / public parties), Live Admin Audit Log, Force-Unlock Room, and Test Push buttons in the Admin Console.',
+    ],
+  },
+  {
     version: 'v3.57',
     date: '31/12/2026',
     title: 'Unified Invite-Style Modal Design Across SyncWave',

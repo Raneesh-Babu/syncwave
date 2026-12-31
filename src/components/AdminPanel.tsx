@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Activity,
   Ban,
@@ -14,6 +15,7 @@ import {
   Server,
   ShieldAlert,
   Trash2,
+  Unlock,
   UserCheck,
   Users,
   UserX,
@@ -65,6 +67,17 @@ interface AdminOverview {
       };
     };
   };
+  adminConfig?: {
+    registrationsLocked: boolean;
+    publicRoomsLocked: boolean;
+  };
+  auditLog?: Array<{
+    ts: string;
+    action: string;
+    target: string;
+    ip: string;
+    outcome: string;
+  }>;
 }
 
 interface AdminPeerItem {
@@ -267,6 +280,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ socialProfile }) => {
       });
       showNotice(`Cleared ${res.clearedCount} stale empty room(s).`);
       void refreshOverviewAndRooms();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleToggleConfig = async (patch: { registrationsLocked?: boolean; publicRoomsLocked?: boolean }) => {
+    try {
+      await adminFetch('/api/admin/config', {
+        method: 'POST',
+        body: JSON.stringify(patch),
+      });
+      showNotice('Updated server maintenance settings.');
+      void refreshOverviewAndRooms();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleUnlockRoom = async (roomId: string) => {
+    try {
+      await adminFetch(`/api/admin/rooms/${encodeURIComponent(roomId)}/unlock`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      showNotice(`Unlocked room ${roomId}.`);
+      void refreshOverviewAndRooms();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleTestPush = async (username: string) => {
+    try {
+      await adminFetch(`/api/admin/users/${encodeURIComponent(username)}/test-push`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      showNotice(`Sent test push to @${username}.`);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -553,6 +604,68 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ socialProfile }) => {
               </button>
             </div>
           </div>
+
+          {/* Maintenance Controls */}
+          {overview.adminConfig && (
+            <div className="syncwave-card rounded-2xl p-4 space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Maintenance &amp; Lock Controls
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleToggleConfig({
+                      registrationsLocked: !overview.adminConfig?.registrationsLocked,
+                    })
+                  }
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border ${
+                    overview.adminConfig.registrationsLocked
+                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                      : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {overview.adminConfig.registrationsLocked ? 'Registrations Paused (Tap to Resume)' : 'Pause New Registrations'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleToggleConfig({
+                      publicRoomsLocked: !overview.adminConfig?.publicRoomsLocked,
+                    })
+                  }
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border ${
+                    overview.adminConfig.publicRoomsLocked
+                      ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                      : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {overview.adminConfig.publicRoomsLocked ? 'Public Rooms Paused (Tap to Resume)' : 'Pause Public Parties'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Recent Admin Audit Log */}
+          {overview.auditLog && overview.auditLog.length > 0 && (
+            <div className="syncwave-card rounded-2xl p-4 space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Recent Admin Audit Log
+              </h3>
+              <div className="max-h-40 overflow-y-auto space-y-1.5 text-[11px] font-mono">
+                {overview.auditLog.map((entry, idx) => (
+                  <div key={`${entry.ts}-${idx}`} className="flex items-center justify-between gap-2 text-slate-400">
+                    <span className="truncate text-slate-200">
+                      {entry.action} → {entry.target}
+                    </span>
+                    <span className="shrink-0 text-[10px]">
+                      {new Date(entry.ts).toLocaleTimeString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -633,6 +746,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ socialProfile }) => {
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {room.roomLocked && (
+                          <button
+                            type="button"
+                            onClick={() => void handleUnlockRoom(room.id)}
+                            className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-xs font-semibold text-amber-300 inline-flex items-center gap-1"
+                            title="Force Unlock Room"
+                          >
+                            <Unlock className="w-3.5 h-3.5" />
+                            Unlock
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setInspectedRoomId(expanded ? null : room.id)}
@@ -825,6 +949,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ socialProfile }) => {
 
                     {!isSelf && (
                       <div className="flex items-center gap-1.5 shrink-0">
+                        {u.pushSubCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleTestPush(u.username)}
+                            className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-emerald-300"
+                            title="Send Test Push"
+                          >
+                            <Bell className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {u.online && (
                           <button
                             type="button"
@@ -955,53 +1089,56 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ socialProfile }) => {
         </form>
       )}
 
-      {/* Confirmation Modal */}
-      {confirmAction && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3.5">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
-                  <ShieldAlert className="w-5 h-5" />
+      {/* Confirmation Modal (portaled to document.body so it covers full viewport over header & bottom nav) */}
+      {confirmAction &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                      Admin Action
+                    </span>
+                    <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                      {confirmAction.title}
+                    </h3>
+                  </div>
                 </div>
-                <div>
-                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
-                    Admin Action
-                  </span>
-                  <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
-                    {confirmAction.title}
-                  </h3>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+                  aria-label="Close"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setConfirmAction(null)}
-                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
-                aria-label="Close"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <p className="text-xs text-slate-300 leading-relaxed">{confirmAction.description}</p>
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void executeConfirmedAction()}
+                  className="flex-1 py-3 rounded-2xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-xs font-bold text-rose-200"
+                >
+                  Confirm
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+                >
+                  Cancel
+                </button>
+              </div>
             </div>
-            <p className="text-xs text-slate-300 leading-relaxed">{confirmAction.description}</p>
-            <div className="flex gap-2.5">
-              <button
-                type="button"
-                onClick={() => void executeConfirmedAction()}
-                className="flex-1 py-3 rounded-2xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-xs font-bold text-rose-200"
-              >
-                Confirm
-              </button>
-              <button
-                type="button"
-                onClick={() => setConfirmAction(null)}
-                className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 };
