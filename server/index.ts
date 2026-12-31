@@ -1282,7 +1282,11 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'playback:update': {
-        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) {
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
           roomManager.sendToPeer(currentPeer, {
             type: 'room:error',
             code: 'HOST_ONLY',
@@ -1340,7 +1344,7 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'room:start': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         currentRoom.partyStarted = true;
         if (currentRoom.playbackState.sourceType !== 'none') {
           currentRoom.playbackState.isPlaying = true;
@@ -1360,7 +1364,7 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'room:force-resync': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         const pos = typeof msg.position === 'number' && Number.isFinite(msg.position) && msg.position >= 0 ? msg.position : 0;
         currentRoom.playbackState.basePosition = pos;
         currentRoom.playbackState.updatedAtServerTime = Date.now();
@@ -1378,7 +1382,13 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'chat:send': {
-        if (!currentRoom.settings.chatEnabled && currentPeer.id !== currentRoom.hostId) return;
+        if (
+          !currentRoom.settings.chatEnabled &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         const env = msg.envelope;
         if (
           !env ||
@@ -1451,10 +1461,18 @@ wss.on('connection', (ws: WebSocket, req) => {
           Object.keys(s).length === 1 && (s.roomMode === 'watch' || s.roomMode === 'chat');
         const allowedForRoomMode =
           isOnlyRoomMode && (!currentRoom.settings.hostOnlyControls || currentPeer.id === currentRoom.hostId);
-        if (currentPeer.id !== currentRoom.hostId && !allowedForRoomMode) return;
+        if (
+          currentPeer.id !== currentRoom.hostId &&
+          !allowedForRoomMode &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         const prevLocked = currentRoom.settings.roomLocked;
         const prevBurn = currentRoom.settings.burnAfterMs;
-        if (typeof s.hostOnlyControls === 'boolean') currentRoom.settings.hostOnlyControls = s.hostOnlyControls;
+        if (typeof s.hostOnlyControls === 'boolean' && !currentRoom.participantUsernames) {
+          currentRoom.settings.hostOnlyControls = s.hostOnlyControls;
+        }
         if (typeof s.roomLocked === 'boolean') currentRoom.settings.roomLocked = s.roomLocked;
         if (typeof s.autoCatchUpSync === 'boolean') currentRoom.settings.autoCatchUpSync = s.autoCatchUpSync;
         if (typeof s.autoPauseOnBuffer === 'boolean') currentRoom.settings.autoPauseOnBuffer = s.autoPauseOnBuffer;
@@ -1496,7 +1514,7 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'room:ready-reset': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         for (const p of currentRoom.peers.values()) {
           p.isReady = p.id === currentRoom.hostId;
         }
@@ -1626,11 +1644,13 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'room:end': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         const roomToDestroy = currentRoom;
         roomManager.broadcast(roomToDestroy, {
           type: 'room:ended',
-          reason: 'The host ended the party. All room data has been wiped.',
+          reason: currentRoom.participantUsernames
+            ? 'A member wiped and ended the chat. All room data has been wiped.'
+            : 'The host ended the party. All room data has been wiped.',
         });
         for (const peer of roomToDestroy.peers.values()) {
           peer.ws.close(4000, 'Party ended');
@@ -1646,7 +1666,13 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'queue:add': {
-        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         const item = msg.item;
         if (!item || !ALLOWED_SOURCE_TYPES.has(item.sourceType) || !isValidMediaUrl(item.sourceType, item.sourceUrl)) return;
         if (currentRoom.queue.length >= 100) return;
@@ -1666,7 +1692,13 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'queue:set': {
-        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         if (!Array.isArray(msg.items)) return;
         const nextQueue = [];
         for (const item of msg.items.slice(0, 100)) {
@@ -1690,7 +1722,13 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'queue:remove': {
-        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         currentRoom.queue = currentRoom.queue.filter((q) => q.id !== msg.itemId);
         roomManager.broadcast(currentRoom, {
           type: 'queue:update',
@@ -1700,7 +1738,13 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'queue:play': {
-        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         const idx = currentRoom.queue.findIndex((q) => q.id === msg.itemId);
         if (idx === -1) return;
         const chosen = currentRoom.queue[idx];
@@ -1709,7 +1753,13 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'queue:reorder': {
-        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         const idx = currentRoom.queue.findIndex((q) => q.id === msg.itemId);
         if (idx === -1) return;
         const [item] = currentRoom.queue.splice(idx, 1);
@@ -1734,7 +1784,7 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'queue:next': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         if (currentRoom.queue.length === 0) return;
         const activeUrl = currentRoom.playbackState.sourceUrl;
         const playingIdx = currentRoom.queue.findIndex(
@@ -1761,8 +1811,20 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'subtitle:set': {
-        if (currentRoom.settings.hostOnlyControls && currentPeer.id !== currentRoom.hostId) return;
-        if (!currentRoom.settings.syncSubtitles && currentPeer.id !== currentRoom.hostId) return;
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
+        if (
+          !currentRoom.settings.syncSubtitles &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
         if (msg.track && msg.track.vttText.length > 500_000) return;
         currentRoom.subtitleTrack = msg.track
           ? { name: sanitizeText(msg.track.name, 80, 'Subtitles'), vttText: msg.track.vttText }
@@ -1876,7 +1938,11 @@ wss.on('connection', (ws: WebSocket, req) => {
       case 'chat:delete': {
         if (typeof msg.msgId !== 'string') return;
         const cleanId = sanitizeText(msg.msgId, 80);
-        if (!cleanId.startsWith(`${currentPeer.id}-`) && currentPeer.id !== currentRoom.hostId) {
+        if (
+          !cleanId.startsWith(`${currentPeer.id}-`) &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
           return;
         }
         if (currentRoom.recentFeed) {

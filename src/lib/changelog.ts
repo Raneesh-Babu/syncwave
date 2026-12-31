@@ -7,6 +7,15 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.53',
+    date: '31/12/2026',
+    title: 'Equal Full Host Powers in Friend Private Chats',
+    items: [
+      'Removed host-only restrictions inside 1-on-1 Friend Private Chats (CHAT- rooms): both friends can now wipe & end the party/chat, delete messages, change settings/timers, and control playback & queue.',
+      'Hid Host-Only Controls toggle and Kick/Transfer Host buttons in Friend Private Chats while keeping normal Watch Parties host-controlled.',
+    ],
+  },
+  {
     version: 'v3.52',
     date: '30/12/2026',
     title: 'VAPID Key Mismatch Auto-Refresh & Clean Notification Settings',

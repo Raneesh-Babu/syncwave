@@ -294,8 +294,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     localStorage.setItem('syncwave:customPct', String(pct));
   };
 
+  const isFriendChat = roomId.startsWith('CHAT-');
   const isHost = myId !== '' && myId === hostId;
-  const canControl = !settings.hostOnlyControls || isHost;
+  const hasHostPowers = isHost || isFriendChat;
+  const canControl = isFriendChat || !settings.hostOnlyControls || isHost;
   const hostPeer = participants.find((p) => p.id === hostId);
   const hostName = hostPeer?.displayName || 'Host';
 
@@ -1713,7 +1715,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const handleForceResync = () => {
     const serverNow = clockSync.getEstimatedServerNow();
     const currentPos = computeTargetPosition(playbackState, serverNow);
-    if (isHost) {
+    if (hasHostPowers) {
       sendWs({ type: 'room:force-resync', position: currentPos });
     } else {
       setPlaybackState((prev) => ({
@@ -1773,7 +1775,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           roomId={roomId}
           roomName={roomName}
           myId={myId}
-          isHost={isHost}
+          isHost={hasHostPowers}
           canControl={canControl}
           settings={settings}
           playbackState={playbackState}
@@ -2568,7 +2570,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             participants={participants}
             queue={queue}
             myId={myId}
-            isHost={isHost}
+            isHost={hasHostPowers}
             canControl={canControl}
             settings={settings}
             keyFingerprint={keyFingerprint}
@@ -2650,7 +2652,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           visibility={visibility}
           hostName={hostName}
           myId={myId}
-          isHost={isHost}
+          isHost={hasHostPowers}
+          isFriendChat={isFriendChat}
           audioMode={audioMode}
           onToggleAudioMode={() => setAudioMode((v) => !v)}
           onTransferHost={(targetId) => sendWs({ type: 'room:transfer-host', targetId })}

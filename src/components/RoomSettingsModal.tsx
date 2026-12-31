@@ -32,6 +32,7 @@ interface RoomSettingsModalProps {
   hostName: string;
   myId?: string;
   isHost: boolean;
+  isFriendChat?: boolean;
   audioMode?: boolean;
   onToggleAudioMode?: () => void;
   onTransferHost?: (targetId: string) => void;
@@ -82,6 +83,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
   hostName,
   myId,
   isHost,
+  isFriendChat = false,
   audioMode = false,
   onToggleAudioMode,
   onTransferHost,
@@ -265,7 +267,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                       >
                         {isCatchingUp ? 'Catching up ⏳' : 'Synced ✓'}
                       </span>
-                      {isHost && p.id !== myId && (
+                      {isHost && !isFriendChat && p.id !== myId && (
                         <>
                           {onTransferHost && (
                             <button
@@ -497,17 +499,19 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-medium text-white">Host Only Playback Controls</p>
-                <p className="text-[11px] text-slate-400">Host controls play, pause, seek</p>
+            {!isFriendChat && (
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-medium text-white">Host Only Playback Controls</p>
+                  <p className="text-[11px] text-slate-400">Host controls play, pause, seek</p>
+                </div>
+                <ToggleSwitch
+                  checked={settings.hostOnlyControls}
+                  disabled={!isHost}
+                  onChange={(v) => onUpdateSettings({ hostOnlyControls: v })}
+                />
               </div>
-              <ToggleSwitch
-                checked={settings.hostOnlyControls}
-                disabled={!isHost}
-                onChange={(v) => onUpdateSettings({ hostOnlyControls: v })}
-              />
-            </div>
+            )}
 
             <div className="flex items-center justify-between gap-3">
               <div>
