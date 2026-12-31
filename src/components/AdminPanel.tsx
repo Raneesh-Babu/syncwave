@@ -19,6 +19,7 @@ import {
   UserX,
   Video,
   WifiOff,
+  X,
 } from 'lucide-react';
 import type { SocialProfile } from '../lib/socialClient';
 import type { ScheduledParty } from '../../shared/protocol';
@@ -957,25 +958,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ socialProfile }) => {
       {/* Confirmation Modal */}
       {confirmAction && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 border border-white/10 shadow-2xl">
-            <div>
-              <h3 className="text-sm font-bold text-white">{confirmAction.title}</h3>
-              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">{confirmAction.description}</p>
-            </div>
-            <div className="flex gap-2">
+          <div className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                    Admin Action
+                  </span>
+                  <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                    {confirmAction.title}
+                  </h3>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setConfirmAction(null)}
-                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+                aria-label="Close"
               >
-                Cancel
+                <X className="w-4 h-4" />
               </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">{confirmAction.description}</p>
+            <div className="flex gap-2.5">
               <button
                 type="button"
                 onClick={() => void executeConfirmedAction()}
-                className="flex-1 py-2.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-xs font-semibold text-rose-200"
+                className="flex-1 py-3 rounded-2xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-xs font-bold text-rose-200"
               >
                 Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+              >
+                Cancel
               </button>
             </div>
           </div>

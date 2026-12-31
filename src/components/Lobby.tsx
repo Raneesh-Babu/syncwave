@@ -2931,23 +2931,31 @@ export const Lobby: React.FC<LobbyProps> = ({
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateParty}
-            className="w-full max-w-md syncwave-card rounded-2xl p-6 space-y-4 shadow-2xl animate-modal-pop"
+            className="w-full max-w-md syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop"
           >
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-white">
-                  {chatOnlyMode ? 'Start Private Chat' : 'Create New Party'}
-                </h3>
-                {chatOnlyMode && (
-                  <p className="text-[11px] text-emerald-300 mt-0.5">
-                    Invite-only • Zero storage • 24h auto-delete • View-once media
-                  </p>
-                )}
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                  {chatOnlyMode ? <MessageSquare className="w-5 h-5" /> : <Sparkles className="w-5 h-5" />}
+                </div>
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                    {chatOnlyMode ? 'Encrypted Chat' : 'Watch Party'}
+                  </span>
+                  <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                    {chatOnlyMode ? 'Start Private Chat' : 'Create New Party'}
+                  </h3>
+                  {chatOnlyMode && (
+                    <p className="text-[11px] text-emerald-300 mt-0.5">
+                      Invite-only • Zero storage • 24h auto-delete • View-once media
+                    </p>
+                  )}
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400"
+                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3164,14 +3172,26 @@ export const Lobby: React.FC<LobbyProps> = ({
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleCreateSchedule}
-            className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 shadow-2xl animate-modal-pop"
+            className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop"
           >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-white">Schedule Watch Party</h3>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                  <Calendar className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                    Upcoming Event
+                  </span>
+                  <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                    Schedule Watch Party
+                  </h3>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowScheduleModal(false)}
-                className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400"
+                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3239,7 +3259,7 @@ export const Lobby: React.FC<LobbyProps> = ({
       {/* 1-on-1 Direct E2EE Chat Modal */}
       {activeDmFriend && socialProfile && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-md syncwave-card rounded-2xl flex flex-col max-h-[82vh] shadow-2xl overflow-hidden">
+          <div className="w-full max-w-md syncwave-card rounded-3xl flex flex-col max-h-[82vh] shadow-2xl border border-[#00E5FF]/35 overflow-hidden animate-modal-pop">
             <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span
@@ -3401,27 +3421,38 @@ export const Lobby: React.FC<LobbyProps> = ({
       )}
       {confirmFriendAction && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 border border-white/10 shadow-2xl">
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                {confirmFriendAction.type === 'block'
-                  ? `Block ${confirmFriendAction.displayName || `@${confirmFriendAction.username}`}?`
-                  : `Unfriend ${confirmFriendAction.displayName || `@${confirmFriendAction.username}`}?`}
-              </h3>
-              <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
-                {confirmFriendAction.type === 'block'
-                  ? `Blocking @${confirmFriendAction.username} will remove them from your friends list and prevent them from sending you messages, friend requests, or party invites.`
-                  : `Removing @${confirmFriendAction.username} will clear any active 1-on-1 chat kick/PIN locks. If you add each other as friends again later, everything will work like normal.`}
-              </p>
-            </div>
-            <div className="flex gap-2">
+          <div className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                  {confirmFriendAction.type === 'block' ? <Ban className="w-5 h-5" /> : <UserMinus className="w-5 h-5" />}
+                </div>
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                    {confirmFriendAction.type === 'block' ? 'Safety Action' : 'Manage Friend'}
+                  </span>
+                  <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                    {confirmFriendAction.type === 'block'
+                      ? `Block ${confirmFriendAction.displayName || `@${confirmFriendAction.username}`}?`
+                      : `Unfriend ${confirmFriendAction.displayName || `@${confirmFriendAction.username}`}?`}
+                  </h3>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setConfirmFriendAction(null)}
-                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+                aria-label="Close"
               >
-                Cancel
+                <X className="w-4 h-4" />
               </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              {confirmFriendAction.type === 'block'
+                ? `Blocking @${confirmFriendAction.username} will remove them from your friends list and prevent them from sending you messages, friend requests, or party invites.`
+                : `Removing @${confirmFriendAction.username} will clear any active 1-on-1 chat kick/PIN locks. If you add each other as friends again later, everything will work like normal.`}
+            </p>
+            <div className="flex gap-2.5">
               <button
                 type="button"
                 onClick={() => {
@@ -3433,13 +3464,20 @@ export const Lobby: React.FC<LobbyProps> = ({
                     void handleUnfriend(action.username);
                   }
                 }}
-                className={`flex-1 py-2.5 rounded-xl text-xs font-semibold border ${
+                className={`flex-1 py-3 rounded-2xl text-xs font-bold border ${
                   confirmFriendAction.type === 'block'
                     ? 'bg-rose-500/25 hover:bg-rose-500/35 border-rose-500/40 text-rose-200'
                     : 'bg-amber-500/25 hover:bg-amber-500/35 border-amber-500/40 text-amber-200'
                 }`}
               >
                 {confirmFriendAction.type === 'block' ? 'Block User' : 'Unfriend'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmFriendAction(null)}
+                className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+              >
+                Cancel
               </button>
             </div>
           </div>

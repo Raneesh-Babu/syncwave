@@ -2498,41 +2498,51 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
 
       {/* Long-Press Delete Confirmation Modal */}
       {pendingDeleteMsg && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div
-            className={`w-full max-w-xs rounded-2xl p-5 space-y-4 border shadow-2xl ${
-              isLightChat
-                ? 'bg-white border-slate-200 text-slate-900'
-                : 'bg-[#0E121B] border-white/10 text-white'
-            }`}
-          >
-            <div>
-              <h4 className="text-sm font-bold">Delete Message?</h4>
-              <p className={`text-xs mt-1 ${isLightChat ? 'text-slate-500' : 'text-slate-400'}`}>
-                This will remove the message for everyone in the chat.
-              </p>
-            </div>
-            <div className="flex items-center justify-end gap-2">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 border border-[#00E5FF]/35 shadow-2xl animate-modal-pop">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                    Chat Action
+                  </span>
+                  <h4 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                    Delete Message?
+                  </h4>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={() => setPendingDeleteMsg(null)}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold ${
-                  isLightChat
-                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                    : 'bg-white/10 hover:bg-white/15 text-slate-200'
-                }`}
+                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+                aria-label="Close"
               >
-                Cancel
+                <X className="w-4 h-4" />
               </button>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              This will remove the message for everyone in the chat.
+            </p>
+            <div className="flex gap-2.5">
               <button
                 type="button"
                 onClick={() => {
                   onDeleteMessage?.(pendingDeleteMsg.id);
                   setPendingDeleteMsg(null);
                 }}
-                className="px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold"
+                className="flex-1 py-3 rounded-2xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 text-xs font-bold"
               >
                 Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteMsg(null)}
+                className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+              >
+                Cancel
               </button>
             </div>
           </div>

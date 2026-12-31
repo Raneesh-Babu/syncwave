@@ -23,10 +23,12 @@ import {
   RotateCcw,
   RotateCw,
   Settings,
+  ShieldAlert,
   Shuffle,
   SkipBack,
   SkipForward,
   Sliders,
+  UserPlus,
   Video,
   Volume2,
   X,
@@ -2767,16 +2769,37 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               setPendingKickTarget(null);
               setKickPinDraft('');
             }}
-            className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 border border-white/10 shadow-2xl"
+            className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop"
           >
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                Remove {pendingKickTarget.name}?
-              </h3>
-              <p className="text-xs text-slate-400 mt-1">
-                Set a safe 4-digit PIN. If {pendingKickTarget.name} knows this PIN, they can rejoin without waiting for approval.
-              </p>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3.5">
+                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                  <ShieldAlert className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                    Safe PIN Kick
+                  </span>
+                  <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                    Remove {pendingKickTarget.name}?
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingKickTarget(null);
+                  setKickPinDraft('');
+                }}
+                className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Set a safe 4-digit PIN. If {pendingKickTarget.name} knows this PIN, they can rejoin without waiting for approval.
+            </p>
             <input
               type="password"
               inputMode="numeric"
@@ -2785,25 +2808,25 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               value={kickPinDraft}
               onChange={(e) => setKickPinDraft(e.target.value.replace(/\D/g, '').slice(0, 4))}
               placeholder="Enter 4-digit PIN"
-              className="w-full text-center tracking-[0.4em] font-mono text-base bg-[#0A0F1C] border border-white/15 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2.5 text-white outline-none"
+              className="w-full text-center tracking-[0.4em] font-mono text-base bg-[#0A0F1C] border border-white/15 focus:border-[#00E5FF]/60 rounded-2xl px-3 py-3 text-white outline-none"
             />
-            <div className="flex gap-2">
+            <div className="flex gap-2.5">
+              <button
+                type="submit"
+                disabled={!/^\d{4}$/.test(kickPinDraft)}
+                className="flex-1 py-3 rounded-2xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-40 text-xs font-bold text-rose-200"
+              >
+                Remove
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   setPendingKickTarget(null);
                   setKickPinDraft('');
                 }}
-                className="flex-1 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-white"
+                className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
               >
                 Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!/^\d{4}$/.test(kickPinDraft)}
-                className="flex-1 py-2.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-500/40 disabled:opacity-40 text-xs font-semibold text-rose-200"
-              >
-                Remove
               </button>
             </div>
           </form>
@@ -2821,14 +2844,35 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
         return (
           <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="w-full max-w-sm syncwave-card rounded-2xl p-5 space-y-4 border border-white/10 shadow-2xl">
-              <div>
-                <h3 className="text-sm font-bold text-white">Join Request</h3>
-                <p className="text-xs text-slate-300 mt-1">
-                  <strong>{req.displayName}</strong> wants to join{' '}
-                  {req.reason === 'removed' ? '(was removed earlier)' : '(party is full)'}.
-                </p>
+            <div className="w-full max-w-sm syncwave-card rounded-3xl p-6 space-y-5 shadow-2xl border border-[#00E5FF]/35 animate-modal-pop">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+                    <UserPlus className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                      Knock Request
+                    </span>
+                    <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
+                      Join Request
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => sendWs({ type: 'room:decline', waitingId: req.waitingId })}
+                  className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
+                  aria-label="Decline"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
+
+              <p className="text-xs text-slate-300 leading-relaxed">
+                <strong>{req.displayName}</strong> wants to join{' '}
+                {req.reason === 'removed' ? '(was removed earlier)' : '(party is full)'}.
+              </p>
 
               {isFull && removablePeers.length > 0 && (
                 <div className="space-y-1.5">
@@ -2849,14 +2893,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => sendWs({ type: 'room:decline', waitingId: req.waitingId })}
-                  className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-slate-200"
-                >
-                  Decline
-                </button>
+              <div className="flex gap-2.5">
                 <button
                   type="button"
                   onClick={() =>
@@ -2866,9 +2903,16 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                       kickPeerId: isFull ? chosenSwapId : undefined,
                     })
                   }
-                  className="px-3.5 py-2 rounded-xl syncwave-cyan-btn text-xs font-semibold"
+                  className="flex-1 py-3 rounded-2xl syncwave-cyan-btn text-xs font-bold"
                 >
                   {isFull ? 'Remove & Admit' : 'Admit'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendWs({ type: 'room:decline', waitingId: req.waitingId })}
+                  className="px-4 py-3 rounded-2xl bg-white/5 hover:bg-white/10 text-xs font-semibold text-slate-300"
+                >
+                  Decline
                 </button>
               </div>
             </div>

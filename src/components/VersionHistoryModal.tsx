@@ -21,17 +21,22 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md syncwave-card rounded-2xl border border-white/15 shadow-2xl flex flex-col max-h-[82vh] overflow-hidden animate-modal-pop"
+        className="w-full max-w-md syncwave-card rounded-3xl border border-[#00E5FF]/35 shadow-2xl flex flex-col max-h-[82vh] overflow-hidden animate-modal-pop"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3.5 border-b border-white/10 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#00E5FF]" />
+        <div className="px-6 py-5 border-b border-white/10 flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-[#7C3AED] to-[#0284C7] flex items-center justify-center text-white shadow-md shrink-0">
+              <Activity className="w-5 h-5" />
+            </div>
             <div>
-              <h3 className="text-sm font-bold text-white">
+              <span className="inline-block text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                Release Notes
+              </span>
+              <h3 className="text-base font-extrabold text-white leading-tight mt-0.5">
                 {isNewUpdate ? "What's New in SyncWave" : 'SyncWave Update History'}
               </h3>
-              <p className="text-[11px] font-mono text-slate-400">
+              <p className="text-[11px] font-mono text-slate-400 mt-0.5">
                 Build {buildId} • {buildTime}
               </p>
             </div>
@@ -39,7 +44,7 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white"
+            className="p-1.5 rounded-full hover:bg-white/10 text-slate-400 hover:text-white"
           >
             <X className="w-4 h-4" />
           </button>
@@ -83,11 +88,11 @@ export const VersionHistoryModal: React.FC<VersionHistoryModalProps> = ({
         </div>
 
         {isNewUpdate && (
-          <div className="px-4 py-3 border-t border-white/10 shrink-0">
+          <div className="px-6 py-4 border-t border-white/10 shrink-0">
             <button
               type="button"
               onClick={onClose}
-              className="w-full py-2.5 rounded-xl syncwave-cyan-btn text-xs font-bold"
+              className="w-full py-3 rounded-2xl syncwave-cyan-btn text-xs font-bold"
             >
               Got It
             </button>

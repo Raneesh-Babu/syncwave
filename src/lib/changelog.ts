@@ -7,6 +7,14 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.57',
+    date: '31/12/2026',
+    title: 'Unified Invite-Style Modal Design Across SyncWave',
+    items: [
+      'Updated all popup modals (Create Party, Schedule Party, DM Chat, Unfriend/Block Confirm, Admin Confirm, Safe Kick PIN, Join Request, Delete Message, and Update History) to match the Invite Modal design with rounded-3xl cards, cyan border glow, gradient icon badges, and animate-modal-pop.',
+    ],
+  },
+  {
     version: 'v3.56',
     date: '31/12/2026',
     title: 'Admin Console (@raneesh Only)',
