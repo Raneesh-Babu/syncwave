@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.54',
+    date: '31/12/2026',
+    title: 'Friend Private Chat 2-User Cap, Temporary Kick & Invite Lock',
+    items: [
+      'Locked 1-on-1 Friend Private Chats (CHAT- rooms) to strictly 2 authorized friends (maxViewers = 2 on server, hidden capacity picker in Room Settings).',
+      'Enabled temporary Kick (Remove from chat) for both friends in Friend Private Chats (with mutual knock/admit support), while keeping Transfer Host hidden.',
+      'Removed all Invite buttons, invite links, and Add Friends Directly from 1-on-1 Friend Private Chats — inviting friends is now only available in common Watch Parties / Private Chats created from Home.',
+    ],
+  },
+  {
     version: 'v3.53',
     date: '31/12/2026',
     title: 'Equal Full Host Powers in Friend Private Chats',

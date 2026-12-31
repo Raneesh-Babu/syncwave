@@ -2473,14 +2473,16 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               </div>
             ))}
 
-            <button
-              type="button"
-              onClick={handleCopyInvite}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              {copiedInvite ? 'Copied!' : 'Invite'}
-            </button>
+            {!isFriendChat && (
+              <button
+                type="button"
+                onClick={handleCopyInvite}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-slate-200 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {copiedInvite ? 'Copied!' : 'Invite'}
+              </button>
+            )}
           </div>
 
           {/* Bottom Quick Action Bar (hidden on tiny mobile when keyboard is open? compact single row) */}
@@ -2598,9 +2600,9 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             onDeleteMessage={(msgId) => sendWs({ type: 'chat:delete', msgId })}
             onClearChat={() => sendWs({ type: 'chat:clear' })}
             onScreenshotAttempt={() => sendWs({ type: 'chat:screenshot' })}
-            inviteUrl={`${window.location.origin}/?room=${encodeURIComponent(roomId)}${secret ? `#key=${encodeURIComponent(secret)}` : ''}`}
+            inviteUrl={isFriendChat ? undefined : `${window.location.origin}/?room=${encodeURIComponent(roomId)}${secret ? `#key=${encodeURIComponent(secret)}` : ''}`}
             copiedInvite={copiedInvite}
-            onCopyInvite={handleCopyInvite}
+            onCopyInvite={isFriendChat ? undefined : handleCopyInvite}
             isAloneInRoom={participants.length <= 1}
             onActiveTabChange={(tab) => {
               activeChatTabRef.current = tab;
@@ -2672,7 +2674,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           onToggleTheme={toggleTheme}
           friends={friendsList}
           invitedFriends={invitedFriends}
-          onInviteFriend={(toUsername) => {
+          onInviteFriend={isFriendChat ? undefined : (toUsername) => {
             sendWs({
               type: 'room:invite',
               toUsername,

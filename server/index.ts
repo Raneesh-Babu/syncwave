@@ -1102,6 +1102,10 @@ wss.on('connection', (ws: WebSocket, req) => {
       if (!socialUsername) return;
       const target = msg.toUsername.toLowerCase().trim();
       if (!socialStore.areFriends(socialUsername, target)) return;
+      const targetRoom = roomManager.getRoom(msg.roomId);
+      if (targetRoom?.participantUsernames && !targetRoom.participantUsernames.includes(target)) {
+        return;
+      }
       const sender = socialStore.getUserByUsername(socialUsername);
       const invitePayload = {
         fromUsername: socialUsername,
@@ -1144,6 +1148,11 @@ wss.on('connection', (ws: WebSocket, req) => {
           socialStore.areFriends(room.participantUsernames[0], room.participantUsernames[1]),
       );
 
+      if (room.participantUsernames && !isAuthorizedFriendMember) {
+        ws.send(JSON.stringify({ type: 'room:error', code: 'UNAUTHORIZED', message: 'Only the two friends in this private chat can join.' }));
+        return;
+      }
+
       if (!isAuthorizedFriendMember && !roomManager.verifyRoomAccess(room.id, msg.authVerifier)) {
         ws.send(JSON.stringify({ type: 'room:error', code: 'UNAUTHORIZED', message: 'Invalid passphrase or party key.' }));
         return;
@@ -1154,10 +1163,11 @@ wss.on('connection', (ws: WebSocket, req) => {
         return;
       }
 
+      const effectiveMaxViewers = room.participantUsernames ? 2 : room.settings.maxViewers;
       const token = sanitizeText(msg.clientToken ?? '', 64) || nanoid(12);
       const wasKicked = room.kickedTokens.has(token);
       const wasAdmitted = room.admittedTokens.has(token);
-      const isFull = Boolean(room.settings.maxViewers && room.peers.size >= room.settings.maxViewers);
+      const isFull = Boolean(effectiveMaxViewers && room.peers.size >= effectiveMaxViewers);
 
       if (wasKicked || (!wasAdmitted && isFull)) {
         const wId = nanoid(10);
@@ -1178,17 +1188,26 @@ wss.on('connection', (ws: WebSocket, req) => {
             reason,
             message: wasKicked
               ? 'You were removed earlier. Waiting for the host to admit you…'
-              : `Party is full (${room.settings.maxViewers}/${room.settings.maxViewers}). Waiting for the host to admit you…`,
+              : `Party is full (${effectiveMaxViewers}/${effectiveMaxViewers}). Waiting for the host to admit you…`,
           }),
         );
-        const hostPeer = room.peers.get(room.hostId);
-        if (hostPeer) {
-          roomManager.sendToPeer(hostPeer, {
+        if (room.participantUsernames) {
+          roomManager.broadcast(room, {
             type: 'room:knock-request',
             waitingId: wId,
             displayName: sanitizeText(msg.displayName, 24, 'Guest'),
             reason,
           });
+        } else {
+          const hostPeer = room.peers.get(room.hostId);
+          if (hostPeer) {
+            roomManager.sendToPeer(hostPeer, {
+              type: 'room:knock-request',
+              waitingId: wId,
+              displayName: sanitizeText(msg.displayName, 24, 'Guest'),
+              reason,
+            });
+          }
         }
         return;
       }
@@ -1480,7 +1499,9 @@ wss.on('connection', (ws: WebSocket, req) => {
         if (typeof s.chatEnabled === 'boolean') currentRoom.settings.chatEnabled = s.chatEnabled;
         if (typeof s.syncSubtitles === 'boolean') currentRoom.settings.syncSubtitles = s.syncSubtitles;
         if (typeof s.blockSpoilers === 'boolean') currentRoom.settings.blockSpoilers = s.blockSpoilers;
-        if (s.maxViewers === null || (typeof s.maxViewers === 'number' && Number.isFinite(s.maxViewers) && s.maxViewers >= 1)) {
+        if (currentRoom.participantUsernames) {
+          currentRoom.settings.maxViewers = 2;
+        } else if (s.maxViewers === null || (typeof s.maxViewers === 'number' && Number.isFinite(s.maxViewers) && s.maxViewers >= 1)) {
           currentRoom.settings.maxViewers = s.maxViewers === null ? null : Math.floor(s.maxViewers);
         }
         if (s.burnAfterMs === null || (typeof s.burnAfterMs === 'number' && s.burnAfterMs >= 10_000)) {
@@ -1537,7 +1558,7 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'room:kick': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         if (msg.targetId === currentPeer.id) return;
         const target = currentRoom.peers.get(msg.targetId);
         if (!target) return;
@@ -1545,14 +1566,16 @@ wss.on('connection', (ws: WebSocket, req) => {
         currentRoom.admittedTokens.delete(target.clientToken);
         roomManager.sendToPeer(target, {
           type: 'room:kicked',
-          reason: 'Removed by the host.',
+          reason: currentRoom.participantUsernames
+            ? `Removed by ${currentPeer.displayName}.`
+            : 'Removed by the host.',
         });
-        target.ws.close(4003, 'Kicked by host');
+        target.ws.close(4003, currentRoom.participantUsernames ? 'Removed from chat' : 'Kicked by host');
         break;
       }
 
       case 'room:admit': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         const waiting = currentRoom.waitingPeers.get(msg.waitingId);
         if (!waiting) return;
 
@@ -1570,10 +1593,8 @@ wss.on('connection', (ws: WebSocket, req) => {
           }
         }
 
-        if (
-          currentRoom.settings.maxViewers &&
-          currentRoom.peers.size >= currentRoom.settings.maxViewers
-        ) {
+        const effectiveMax = currentRoom.participantUsernames ? 2 : currentRoom.settings.maxViewers;
+        if (effectiveMax && currentRoom.peers.size >= effectiveMax) {
           roomManager.sendToPeer(currentPeer, {
             type: 'room:error',
             code: 'FULL',
@@ -1622,7 +1643,7 @@ wss.on('connection', (ws: WebSocket, req) => {
       }
 
       case 'room:decline': {
-        if (currentPeer.id !== currentRoom.hostId) return;
+        if (currentPeer.id !== currentRoom.hostId && !currentRoom.participantUsernames) return;
         const waiting = currentRoom.waitingPeers.get(msg.waitingId);
         if (!waiting) return;
         currentRoom.waitingPeers.delete(waiting.id);
