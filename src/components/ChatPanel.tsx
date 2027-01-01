@@ -41,7 +41,13 @@ import type {
   QueueItem,
   RoomSettingsPayload,
 } from '../../shared/protocol.ts';
-import { extractGoogleDriveFolderId, parseMediaUrl } from '../lib/mediaUtils.ts';
+import {
+  extractGoogleDriveFolderId,
+  extractYouTubePlaylistId,
+  extractYouTubeVideoId,
+  parseMediaUrl,
+  resolveYouTubeTitle,
+} from '../lib/mediaUtils.ts';
 import { isChatSoundEnabled, setChatSoundEnabled } from '../lib/soundUtils.ts';
 import { compressImageToDataUrl } from '../lib/subtitleUtils.ts';
 
@@ -213,6 +219,7 @@ interface ChatPanelProps {
   onTransferHost: (targetId: string) => void;
   onKickPeer: (targetId: string) => void;
   onAddQueueItem: (item: Omit<QueueItem, 'id' | 'addedBy'>) => void;
+  onAddQueueBatch?: (items: Array<Omit<QueueItem, 'id' | 'addedBy'>>) => void;
   onRemoveQueueItem: (itemId: string) => void;
   onPlayQueueItem: (itemId: string) => void;
   onReorderQueueItem?: (itemId: string, direction: 'up' | 'down' | 'next') => void;
@@ -427,6 +434,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
   onTransferHost,
   onKickPeer,
   onAddQueueItem,
+  onAddQueueBatch,
   onRemoveQueueItem,
   onPlayQueueItem,
   onReorderQueueItem,
@@ -440,6 +448,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
   const [draft, setDraft] = useState('');
   const [queueUrlInput, setQueueUrlInput] = useState('');
   const [queueError, setQueueError] = useState<string | null>(null);
+  const [importingPlaylist, setImportingPlaylist] = useState(false);
+  const [playlistFeedback, setPlaylistFeedback] = useState<string | null>(null);
+  const [pendingPlaylistChoice, setPendingPlaylistChoice] = useState<{ listId: string; rawUrl: string } | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
   const feedRef = useRef<HTMLDivElement | null>(null);
   const [viewOnceEnabled, setViewOnceEnabled] = useState<boolean>(privateChatProtection);
@@ -912,9 +923,60 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
     }
   };
 
+  const importYouTubePlaylist = async (listId: string) => {
+    setImportingPlaylist(true);
+    setQueueError(null);
+    setPlaylistFeedback(null);
+    try {
+      const res = await fetch(`/api/youtube-playlist/${encodeURIComponent(listId)}`);
+      const data = (await res.json()) as {
+        items?: Array<{ id: string; title: string; sourceType: 'youtube'; sourceUrl: string }>;
+        error?: string;
+      };
+      if (!res.ok || !data.items?.length) {
+        setQueueError(data.error || 'Could not load YouTube playlist.');
+        return;
+      }
+      const batch = data.items.map((it) => ({
+        sourceType: it.sourceType,
+        sourceUrl: it.sourceUrl,
+        sourceTitle: it.title,
+      }));
+      if (onAddQueueBatch) {
+        onAddQueueBatch(batch);
+      } else {
+        for (const it of batch) onAddQueueItem(it);
+      }
+      setQueueUrlInput('');
+      setPendingPlaylistChoice(null);
+      setPlaylistFeedback(`Imported ${batch.length} video${batch.length === 1 ? '' : 's'} from playlist.`);
+      setTimeout(() => setPlaylistFeedback(null), 4000);
+    } catch {
+      setQueueError('Network error loading YouTube playlist.');
+    } finally {
+      setImportingPlaylist(false);
+    }
+  };
+
+  const addSingleParsedMedia = async (rawUrl: string) => {
+    const parsed = parseMediaUrl(rawUrl);
+    if (!parsed) {
+      setQueueError('Enter a valid YouTube, Google Drive file/folder, MP4/MP3, or HLS URL.');
+      return;
+    }
+    const resolvedTitle =
+      parsed.sourceType === 'youtube'
+        ? await resolveYouTubeTitle(parsed.sourceUrl, parsed.sourceTitle)
+        : parsed.sourceTitle;
+    onAddQueueItem({ ...parsed, sourceTitle: resolvedTitle });
+    setQueueUrlInput('');
+    setPendingPlaylistChoice(null);
+  };
+
   const handleQueueAdd = async (e: React.FormEvent) => {
     e.preventDefault();
     setQueueError(null);
+    setPlaylistFeedback(null);
     const folderId = extractGoogleDriveFolderId(queueUrlInput);
     if (folderId) {
       try {
@@ -927,12 +989,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
           setQueueError(data.error || 'Could not load Google Drive folder.');
           return;
         }
-        for (const it of data.items) {
-          onAddQueueItem({
-            sourceType: it.sourceType,
-            sourceUrl: it.sourceUrl,
-            sourceTitle: it.title,
-          });
+        const batch = data.items.map((it) => ({
+          sourceType: it.sourceType,
+          sourceUrl: it.sourceUrl,
+          sourceTitle: it.title,
+        }));
+        if (onAddQueueBatch) {
+          onAddQueueBatch(batch);
+        } else {
+          for (const it of batch) onAddQueueItem(it);
         }
         setQueueUrlInput('');
       } catch {
@@ -941,13 +1006,18 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
       return;
     }
 
-    const parsed = parseMediaUrl(queueUrlInput);
-    if (!parsed) {
-      setQueueError('Enter a valid YouTube, Google Drive file/folder, MP4/MP3, or HLS URL.');
+    const ytListId = extractYouTubePlaylistId(queueUrlInput);
+    const ytVidId = extractYouTubeVideoId(queueUrlInput);
+    if (ytListId) {
+      if (ytVidId) {
+        setPendingPlaylistChoice({ listId: ytListId, rawUrl: queueUrlInput });
+        return;
+      }
+      await importYouTubePlaylist(ytListId);
       return;
     }
-    onAddQueueItem(parsed);
-    setQueueUrlInput('');
+
+    await addSingleParsedMedia(queueUrlInput);
   };
 
   const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(() => new Set());
@@ -2049,18 +2119,41 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                   onChange={(e) => {
                     setQueueUrlInput(e.target.value);
                     setQueueError(null);
+                    setPendingPlaylistChoice(null);
                   }}
-                  placeholder="Queue YouTube, Drive, or MP4 URL…"
+                  placeholder="Queue YouTube video/playlist, Drive, or MP4…"
                   className="flex-1 bg-[#090B10] border border-white/10 focus:border-indigo-500/60 rounded-xl px-3 py-2 text-xs text-white placeholder:text-slate-500 outline-none min-w-0"
                 />
                 <button
                   type="submit"
-                  disabled={!queueUrlInput.trim()}
+                  disabled={!queueUrlInput.trim() || importingPlaylist}
                   className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-medium inline-flex items-center gap-1 shrink-0"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Add
+                  <Plus className="w-3.5 h-3.5" /> {importingPlaylist ? 'Importing…' : 'Add'}
                 </button>
               </div>
+              {pendingPlaylistChoice && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-[11px] text-slate-300">Playlist detected:</span>
+                  <button
+                    type="button"
+                    disabled={importingPlaylist}
+                    onClick={() => void importYouTubePlaylist(pendingPlaylistChoice.listId)}
+                    className="px-2.5 py-1 rounded-lg bg-[#00E5FF]/20 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/40 text-[11px] font-semibold text-[#00E5FF]"
+                  >
+                    Import Full Playlist
+                  </button>
+                  <button
+                    type="button"
+                    disabled={importingPlaylist}
+                    onClick={() => void addSingleParsedMedia(pendingPlaylistChoice.rawUrl)}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-slate-200"
+                  >
+                    Add This Video
+                  </button>
+                </div>
+              )}
+              {playlistFeedback && <p className="text-[11px] text-emerald-400">{playlistFeedback}</p>}
               {queueError && <p className="text-[11px] text-rose-400">{queueError}</p>}
             </form>
           )}

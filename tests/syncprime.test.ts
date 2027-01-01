@@ -14,7 +14,12 @@ import {
   computeTargetPosition,
   evaluateSyncCorrection,
 } from '../src/lib/syncEngine.ts';
-import { extractGoogleDriveFileId, extractYouTubeVideoId, parseMediaUrl } from '../src/lib/mediaUtils.ts';
+import {
+  extractGoogleDriveFileId,
+  extractYouTubePlaylistId,
+  extractYouTubeVideoId,
+  parseMediaUrl,
+} from '../src/lib/mediaUtils.ts';
 import { RoomManager } from '../server/roomManager.ts';
 import { SocialStore } from '../server/socialStore.ts';
 
@@ -104,6 +109,14 @@ describe('Media URL Parser', () => {
       sourceTitle: 'Google Drive (1AbCdEfG…)',
     });
     expect(parseMediaUrl('javascript:alert(1)')).toBeNull();
+
+    expect(extractYouTubePlaylistId('https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI')).toBe(
+      'PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI',
+    );
+    expect(
+      extractYouTubePlaylistId('https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI'),
+    ).toBe('PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI');
+    expect(extractYouTubePlaylistId('https://example.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI')).toBeNull();
   });
 });
 

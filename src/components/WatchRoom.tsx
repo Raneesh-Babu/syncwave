@@ -55,9 +55,12 @@ import {
 } from '../lib/crypto.ts';
 import {
   extractGoogleDriveFolderId,
+  extractYouTubePlaylistId,
+  extractYouTubeVideoId,
   formatFileMatchTag,
   isAudioTitleOrUrl,
   parseMediaUrl,
+  resolveYouTubeTitle,
 } from '../lib/mediaUtils.ts';
 import { playReceivePing, playSendPing } from '../lib/soundUtils.ts';
 import { ClockSyncTracker, computeTargetPosition } from '../lib/syncEngine.ts';
@@ -195,6 +198,20 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [autoPlayNext, setAutoPlayNext] = useState(true);
   const audioModeRef = useRef(false);
   audioModeRef.current = audioMode;
+
+  useEffect(() => {
+    if (typeof settings.audioMode === 'boolean') {
+      setAudioMode(settings.audioMode);
+    }
+  }, [settings.audioMode]);
+
+  const toggleRoomAudioMode = (next?: boolean) => {
+    const target = typeof next === 'boolean' ? next : !audioMode;
+    setAudioMode(target);
+    if (!settings.hostOnlyControls || isHost || isFriendChat) {
+      sendWs({ type: 'room:settings', settings: { audioMode: target } });
+    }
+  };
   const [mediaProgress, setMediaProgress] = useState<{ cur: number; dur: number }>({ cur: 0, dur: 0 });
   const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
   const [shuffleMode, setShuffleMode] = useState(false);
@@ -1381,19 +1398,61 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       return;
     }
 
+    const ytListId = extractYouTubePlaylistId(mediaInput);
+    const ytVidId = extractYouTubeVideoId(mediaInput);
+    if (ytListId && !ytVidId) {
+      setErrorMsg(null);
+      try {
+        const res = await fetch(`/api/youtube-playlist/${encodeURIComponent(ytListId)}`);
+        const data = (await res.json()) as {
+          items?: Array<{ id: string; title: string; sourceType: 'youtube'; sourceUrl: string }>;
+          error?: string;
+        };
+        if (!res.ok || !data.items?.length) {
+          setErrorMsg(data.error || 'Could not load YouTube playlist.');
+          return;
+        }
+        const first = data.items[0];
+        sendWs({
+          type: 'queue:add-batch',
+          items: data.items.map((it) => ({
+            sourceType: it.sourceType,
+            sourceUrl: it.sourceUrl,
+            sourceTitle: it.title,
+          })),
+        });
+        sendWs({
+          type: 'playback:update',
+          action: 'media',
+          position: 0,
+          sourceType: first.sourceType,
+          sourceUrl: first.sourceUrl,
+          sourceTitle: first.title,
+        });
+        setMediaInput('');
+      } catch {
+        setErrorMsg('Network error loading YouTube playlist.');
+      }
+      return;
+    }
+
     const parsed = parseMediaUrl(mediaInput);
     if (!parsed) {
       setErrorMsg('Enter a valid YouTube, Google Drive file/folder, MP4/MP3, or HLS (.m3u8) URL.');
       return;
     }
     setErrorMsg(null);
+    const resolvedTitle =
+      parsed.sourceType === 'youtube'
+        ? await resolveYouTubeTitle(parsed.sourceUrl, parsed.sourceTitle)
+        : parsed.sourceTitle;
     if (!queue.some((q) => q.sourceUrl === parsed.sourceUrl)) {
       sendWs({
         type: 'queue:add',
         item: {
           sourceType: parsed.sourceType,
           sourceUrl: parsed.sourceUrl,
-          sourceTitle: parsed.sourceTitle,
+          sourceTitle: resolvedTitle,
         },
       });
     }
@@ -1403,10 +1462,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       position: 0,
       sourceType: parsed.sourceType,
       sourceUrl: parsed.sourceUrl,
-      sourceTitle: parsed.sourceTitle,
+      sourceTitle: resolvedTitle,
     });
-    if (isAudioTitleOrUrl(parsed.sourceTitle) || isAudioTitleOrUrl(parsed.sourceUrl)) {
-      setAudioMode(true);
+    if (isAudioTitleOrUrl(resolvedTitle) || isAudioTitleOrUrl(parsed.sourceUrl)) {
+      toggleRoomAudioMode(true);
     }
     setMediaInput('');
   };
@@ -1961,7 +2020,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 {playbackState.sourceType !== 'none' && (
                   <button
                     type="button"
-                    onClick={() => setAudioMode((v) => !v)}
+                    onClick={() => toggleRoomAudioMode()}
                     className={`p-2.5 rounded-full transition-colors ${
                       audioMode
                         ? 'bg-[#00E5FF] text-slate-900'
@@ -2079,7 +2138,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => setAudioMode((v) => !v)}
+                  onClick={() => toggleRoomAudioMode()}
                   className={`p-2 rounded-xl border transition-colors ${
                     audioMode
                       ? 'bg-[#00E5FF]/20 border-[#00E5FF]/50 text-[#00E5FF]'
@@ -2263,7 +2322,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setAudioMode(false)}
+              onClick={() => toggleRoomAudioMode(false)}
               className="p-1.5 rounded-lg hover:bg-white/10 opacity-75"
               title="Exit Audio Mode"
             >
@@ -2695,6 +2754,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               setPendingKickTarget({ id: targetId, name: target?.displayName || 'User' });
             }}
             onAddQueueItem={(item) => sendWs({ type: 'queue:add', item })}
+            onAddQueueBatch={(items) => sendWs({ type: 'queue:add-batch', items })}
             onRemoveQueueItem={(itemId) => sendWs({ type: 'queue:remove', itemId })}
             onPlayQueueItem={(itemId) => sendWs({ type: 'queue:play', itemId })}
             onReorderQueueItem={(itemId, direction) => sendWs({ type: 'queue:reorder', itemId, direction })}
@@ -2718,7 +2778,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           isHost={hasHostPowers}
           isFriendChat={isFriendChat}
           audioMode={audioMode}
-          onToggleAudioMode={() => setAudioMode((v) => !v)}
+          onToggleAudioMode={() => toggleRoomAudioMode()}
           onTransferHost={(targetId) => sendWs({ type: 'room:transfer-host', targetId })}
           onKickPeer={(targetId) => {
             const target = participants.find((p) => p.id === targetId);

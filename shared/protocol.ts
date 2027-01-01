@@ -116,6 +116,7 @@ export interface RoomSettingsPayload {
   autoCatchUpSync: boolean;
   autoPauseOnBuffer?: boolean;
   roomMode?: 'watch' | 'chat';
+  audioMode?: boolean;
   chatEnabled: boolean;
   syncSubtitles: boolean;
   blockSpoilers: boolean;
@@ -213,6 +214,10 @@ export type ClientMessage =
     }
   | {
       type: 'queue:set';
+      items: Array<Omit<QueueItem, 'id' | 'addedBy'>>;
+    }
+  | {
+      type: 'queue:add-batch';
       items: Array<Omit<QueueItem, 'id' | 'addedBy'>>;
     }
   | {

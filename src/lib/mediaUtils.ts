@@ -32,6 +32,45 @@ export function extractYouTubeVideoId(rawUrl: string): string | null {
   }
 }
 
+export function extractYouTubePlaylistId(rawUrl: string): string | null {
+  try {
+    const url = new URL(rawUrl.trim());
+    const host = url.hostname.replace(/^www\./, '').toLowerCase();
+    if (
+      host !== 'youtube.com' &&
+      host !== 'm.youtube.com' &&
+      host !== 'music.youtube.com' &&
+      host !== 'youtu.be'
+    ) {
+      return null;
+    }
+    const listId = url.searchParams.get('list')?.trim();
+    if (!listId || !/^[a-zA-Z0-9_-]{10,64}$/.test(listId)) {
+      return null;
+    }
+    return listId;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveYouTubeTitle(url: string, fallbackTitle: string): Promise<string> {
+  try {
+    const res = await fetch(`/api/link-preview?url=${encodeURIComponent(url)}`, {
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return fallbackTitle;
+    const data = (await res.json()) as { title?: string };
+    const title = data.title?.trim();
+    if (title && title !== 'YouTube Video') {
+      return title;
+    }
+    return fallbackTitle;
+  } catch {
+    return fallbackTitle;
+  }
+}
+
 export function extractGoogleDriveFileId(rawUrl: string): string | null {
   try {
     const url = new URL(rawUrl.trim());

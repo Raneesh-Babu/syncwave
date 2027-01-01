@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.59',
+    date: '01/01/2027',
+    title: 'Room-Synced Music Mode, YouTube Playlist Import & Real Video Titles',
+    items: [
+      'Synced Music / Audio Mode across all participants in a Watch Party via room:settings (with system notices and host-only lock support).',
+      'Added YouTube Playlist import (/api/youtube-playlist/:listId + queue:add-batch) supporting both playlist?list= and watch?v=...&list= URLs in Queue and Main Media Bar.',
+      'Resolved real YouTube video titles via oEmbed on both client and server instead of displaying raw video IDs like YouTube (s3_XPyLuywE).',
+    ],
+  },
+  {
     version: 'v3.58',
     date: '31/12/2026',
     title: 'Knock Modal Auto-Close on PIN Rejoin, Full-Screen Modal Backdrop & Admin Controls',

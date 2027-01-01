@@ -210,6 +210,229 @@ app.get('/api/gdrive-folder/:folderId', async (req, res) => {
   }
 });
 
+// YouTube Playlist Parser (supports YOUTUBE_API_KEY, ytInitialData scrape, and RSS fallback)
+const ytPlaylistCache = new Map<
+  string,
+  { items: Array<{ id: string; title: string; sourceType: 'youtube'; sourceUrl: string }>; expiresAt: number }
+>();
+
+function extractBalancedJsonObject(source: string, startIdx: number): string | null {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = startIdx; i < source.length; i++) {
+    const ch = source[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inString) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = !inString;
+      continue;
+    }
+    if (inString) continue;
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return source.slice(startIdx, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function collectYouTubePlaylistRenderers(
+  node: unknown,
+  out: Array<{ id: string; title: string; sourceType: 'youtube'; sourceUrl: string }>,
+  seen: Set<string>,
+) {
+  if (!node || out.length >= 100) return;
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectYouTubePlaylistRenderers(item, out, seen);
+      if (out.length >= 100) break;
+    }
+    return;
+  }
+  if (typeof node !== 'object') return;
+  const obj = node as Record<string, unknown>;
+  const pvr = obj.playlistVideoRenderer as Record<string, unknown> | undefined;
+  if (pvr && typeof pvr.videoId === 'string' && /^[\w-]{11}$/.test(pvr.videoId)) {
+    const vid = pvr.videoId;
+    if (!seen.has(vid)) {
+      seen.add(vid);
+      const titleObj = pvr.title as { simpleText?: string; runs?: Array<{ text?: string }> } | undefined;
+      const rawTitle =
+        titleObj?.simpleText ||
+        titleObj?.runs?.map((r) => r.text || '').join('') ||
+        `YouTube Video ${out.length + 1}`;
+      out.push({
+        id: vid,
+        title: sanitizeText(rawTitle, 120, `YouTube Video ${out.length + 1}`),
+        sourceType: 'youtube',
+        sourceUrl: `https://www.youtube.com/watch?v=${vid}`,
+      });
+    }
+    return;
+  }
+  for (const val of Object.values(obj)) {
+    collectYouTubePlaylistRenderers(val, out, seen);
+    if (out.length >= 100) break;
+  }
+}
+
+app.get('/api/youtube-playlist/:listId', async (req, res) => {
+  const listId = String(req.params.listId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{10,64}$/.test(listId)) {
+    res.status(400).json({ error: 'Invalid YouTube playlist ID.' });
+    return;
+  }
+  if (listId.startsWith('RD')) {
+    res.status(400).json({ error: 'Auto-generated YouTube Mixes cannot be imported. Use a Public or Unlisted playlist.' });
+    return;
+  }
+
+  const cached = ytPlaylistCache.get(listId);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ listId, items: cached.items });
+    return;
+  }
+
+  const items: Array<{ id: string; title: string; sourceType: 'youtube'; sourceUrl: string }> = [];
+  const seen = new Set<string>();
+
+  try {
+    const apiKey = process.env.YOUTUBE_API_KEY || '';
+    if (apiKey) {
+      let pageToken = '';
+      for (let page = 0; page < 2 && items.length < 100; page++) {
+        const apiUrl = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=${encodeURIComponent(listId)}&key=${encodeURIComponent(apiKey)}${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`;
+        const apiRes = await fetch(apiUrl, { signal: AbortSignal.timeout(6000) });
+        if (!apiRes.ok) break;
+        const json = (await apiRes.json()) as {
+          nextPageToken?: string;
+          items?: Array<{ snippet?: { title?: string; resourceId?: { videoId?: string } } }>;
+        };
+        for (const entry of json.items || []) {
+          const vid = entry.snippet?.resourceId?.videoId;
+          const title = entry.snippet?.title;
+          if (!vid || !/^[\w-]{11}$/.test(vid) || seen.has(vid)) continue;
+          if (title === 'Private video' || title === 'Deleted video') continue;
+          seen.add(vid);
+          items.push({
+            id: vid,
+            title: sanitizeText(title || '', 120, `YouTube Video ${items.length + 1}`),
+            sourceType: 'youtube',
+            sourceUrl: `https://www.youtube.com/watch?v=${vid}`,
+          });
+        }
+        if (!json.nextPageToken) break;
+        pageToken = json.nextPageToken;
+      }
+    }
+
+    if (items.length === 0) {
+      const pageRes = await fetch(`https://www.youtube.com/playlist?list=${encodeURIComponent(listId)}`, {
+        signal: AbortSignal.timeout(7000),
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+      });
+      if (pageRes.ok) {
+        const html = await pageRes.text();
+        const marker = 'var ytInitialData = ';
+        const idx = html.indexOf(marker);
+        if (idx !== -1) {
+          const jsonStr = extractBalancedJsonObject(html, idx + marker.length);
+          if (jsonStr) {
+            try {
+              const initialData = JSON.parse(jsonStr);
+              collectYouTubePlaylistRenderers(initialData, items, seen);
+            } catch {
+              // fallback to RSS below
+            }
+          }
+        }
+      }
+    }
+
+    if (items.length === 0) {
+      const rssRes = await fetch(`https://www.youtube.com/feeds/videos.xml?playlist_id=${encodeURIComponent(listId)}`, {
+        signal: AbortSignal.timeout(6000),
+      });
+      if (rssRes.ok) {
+        const xml = await rssRes.text();
+        const entryRe = /<entry>[\s\S]*?<yt:videoId>([\w-]{11})<\/yt:videoId>[\s\S]*?<title>([^<]+)<\/title>[\s\S]*?<\/entry>/gi;
+        let m: RegExpExecArray | null;
+        while ((m = entryRe.exec(xml)) !== null && items.length < 100) {
+          const vid = m[1];
+          const title = m[2]
+            .replace(/&amp;/g, '&')
+            .replace(/&quot;/g, '"')
+            .replace(/&#39;/g, "'")
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .trim();
+          if (seen.has(vid)) continue;
+          seen.add(vid);
+          items.push({
+            id: vid,
+            title: sanitizeText(title, 120, `YouTube Video ${items.length + 1}`),
+            sourceType: 'youtube',
+            sourceUrl: `https://www.youtube.com/watch?v=${vid}`,
+          });
+        }
+      }
+    }
+
+    if (items.length === 0) {
+      res.status(502).json({
+        error: 'Could not read YouTube playlist. Make sure it is Public or Unlisted.',
+      });
+      return;
+    }
+
+    if (ytPlaylistCache.size > 100) {
+      const firstKey = ytPlaylistCache.keys().next().value;
+      if (firstKey) ytPlaylistCache.delete(firstKey);
+    }
+    ytPlaylistCache.set(listId, { items, expiresAt: Date.now() + 5 * 60_000 });
+    res.json({ listId, items });
+  } catch {
+    res.status(502).json({ error: 'Timed out fetching YouTube playlist.' });
+  }
+});
+
+async function resolveYouTubeTitleServer(sourceUrl: string): Promise<string | null> {
+  const cached = linkPreviewCache.get(sourceUrl);
+  if (cached && cached.expiresAt > Date.now() && cached.data.title && cached.data.title !== 'YouTube Video') {
+    return cached.data.title;
+  }
+  try {
+    const oembedRes = await fetch(
+      `https://www.youtube.com/oembed?url=${encodeURIComponent(sourceUrl)}&format=json`,
+      { signal: AbortSignal.timeout(3000) },
+    );
+    if (!oembedRes.ok) return null;
+    const oembed = (await oembedRes.json()) as { title?: string };
+    const clean = oembed.title ? sanitizeText(oembed.title, 120) : '';
+    if (!clean) return null;
+    linkPreviewCache.set(sourceUrl, {
+      data: { url: sourceUrl, title: clean, siteName: 'YouTube' },
+      expiresAt: Date.now() + 15 * 60_000,
+    });
+    return clean;
+  } catch {
+    return null;
+  }
+}
+
 // SSRF-safe Link Preview metadata endpoint
 app.get('/api/link-preview', async (req, res) => {
   const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
@@ -1760,12 +1983,28 @@ wss.on('connection', (ws: WebSocket, req) => {
             });
             return;
           }
-          loadMediaIntoRoom(currentRoom, nextType, nextUrl, msg.sourceTitle ?? 'Shared Media', currentPeer.displayName);
+          const rawTitle = msg.sourceTitle ?? 'Shared Media';
+          loadMediaIntoRoom(currentRoom, nextType, nextUrl, rawTitle, currentPeer.displayName);
           roomManager.broadcast(currentRoom, {
             type: 'system:notice',
             text: `${currentPeer.displayName} loaded ${currentRoom.playbackState.sourceTitle}`,
             timestamp: now,
           });
+          if (nextType === 'youtube' && /^YouTube \([\w-]{11}\)$/i.test(currentRoom.playbackState.sourceTitle)) {
+            const targetRoomId = currentRoom.id;
+            const triggeredByName = currentPeer.displayName;
+            void resolveYouTubeTitleServer(nextUrl).then((realTitle) => {
+              const r = roomManager.getRoom(targetRoomId);
+              if (r && realTitle && r.playbackState.sourceUrl === nextUrl) {
+                r.playbackState.sourceTitle = realTitle;
+                roomManager.broadcast(r, {
+                  type: 'playback:state',
+                  playbackState: { ...r.playbackState },
+                  triggeredBy: triggeredByName,
+                });
+              }
+            });
+          }
           return;
         } else if (msg.action === 'play') {
           state.basePosition = pos;
@@ -1907,19 +2146,21 @@ wss.on('connection', (ws: WebSocket, req) => {
 
       case 'room:settings': {
         const s = msg.settings || {};
-        const isOnlyRoomMode =
-          Object.keys(s).length === 1 && (s.roomMode === 'watch' || s.roomMode === 'chat');
-        const allowedForRoomMode =
-          isOnlyRoomMode && (!currentRoom.settings.hostOnlyControls || currentPeer.id === currentRoom.hostId);
+        const isOnlyModeToggle =
+          Object.keys(s).length === 1 &&
+          (s.roomMode === 'watch' || s.roomMode === 'chat' || typeof s.audioMode === 'boolean');
+        const allowedForModeToggle =
+          isOnlyModeToggle && (!currentRoom.settings.hostOnlyControls || currentPeer.id === currentRoom.hostId);
         if (
           currentPeer.id !== currentRoom.hostId &&
-          !allowedForRoomMode &&
+          !allowedForModeToggle &&
           !currentRoom.participantUsernames
         ) {
           return;
         }
         const prevLocked = currentRoom.settings.roomLocked;
         const prevBurn = currentRoom.settings.burnAfterMs;
+        const prevAudioMode = Boolean(currentRoom.settings.audioMode);
         if (typeof s.hostOnlyControls === 'boolean' && !currentRoom.participantUsernames) {
           currentRoom.settings.hostOnlyControls = s.hostOnlyControls;
         }
@@ -1927,6 +2168,7 @@ wss.on('connection', (ws: WebSocket, req) => {
         if (typeof s.autoCatchUpSync === 'boolean') currentRoom.settings.autoCatchUpSync = s.autoCatchUpSync;
         if (typeof s.autoPauseOnBuffer === 'boolean') currentRoom.settings.autoPauseOnBuffer = s.autoPauseOnBuffer;
         if (s.roomMode === 'watch' || s.roomMode === 'chat') currentRoom.settings.roomMode = s.roomMode;
+        if (typeof s.audioMode === 'boolean') currentRoom.settings.audioMode = s.audioMode;
         if (typeof s.chatEnabled === 'boolean') currentRoom.settings.chatEnabled = s.chatEnabled;
         if (typeof s.syncSubtitles === 'boolean') currentRoom.settings.syncSubtitles = s.syncSubtitles;
         if (typeof s.blockSpoilers === 'boolean') currentRoom.settings.blockSpoilers = s.blockSpoilers;
@@ -1944,6 +2186,13 @@ wss.on('connection', (ws: WebSocket, req) => {
           roomManager.broadcast(currentRoom, {
             type: 'system:notice',
             text: `${currentPeer.displayName} ${s.roomLocked ? 'locked' : 'unlocked'} the room`,
+            timestamp: Date.now(),
+          });
+        }
+        if (typeof s.audioMode === 'boolean' && s.audioMode !== prevAudioMode) {
+          roomManager.broadcast(currentRoom, {
+            type: 'system:notice',
+            text: `${currentPeer.displayName} ${s.audioMode ? 'turned on Music Mode' : 'exited Music Mode'}`,
             timestamp: Date.now(),
           });
         }
@@ -2150,17 +2399,71 @@ wss.on('connection', (ws: WebSocket, req) => {
         if (!item || !ALLOWED_SOURCE_TYPES.has(item.sourceType) || !isValidMediaUrl(item.sourceType, item.sourceUrl)) return;
         if (currentRoom.queue.length >= 100) return;
 
-        currentRoom.queue.push({
+        const qItem = {
           id: nanoid(8),
           sourceType: item.sourceType,
           sourceUrl: sanitizeText(item.sourceUrl, 2048),
           sourceTitle: sanitizeText(item.sourceTitle, 120, 'Queued Media'),
           addedBy: currentPeer.displayName,
-        });
+        };
+        currentRoom.queue.push(qItem);
         roomManager.broadcast(currentRoom, {
           type: 'queue:update',
           queue: [...currentRoom.queue],
         });
+        if (qItem.sourceType === 'youtube' && /^YouTube \([\w-]{11}\)$/i.test(qItem.sourceTitle)) {
+          const targetRoomId = currentRoom.id;
+          void resolveYouTubeTitleServer(qItem.sourceUrl).then((realTitle) => {
+            const r = roomManager.getRoom(targetRoomId);
+            if (!r || !realTitle) return;
+            const found = r.queue.find((q) => q.id === qItem.id);
+            if (found) {
+              found.sourceTitle = realTitle;
+              roomManager.broadcast(r, {
+                type: 'queue:update',
+                queue: [...r.queue],
+              });
+            }
+          });
+        }
+        break;
+      }
+
+      case 'queue:add-batch': {
+        if (
+          currentRoom.settings.hostOnlyControls &&
+          currentPeer.id !== currentRoom.hostId &&
+          !currentRoom.participantUsernames
+        ) {
+          return;
+        }
+        if (!Array.isArray(msg.items)) return;
+        let addedCount = 0;
+        for (const item of msg.items) {
+          if (currentRoom.queue.length >= 100) break;
+          if (!item || !ALLOWED_SOURCE_TYPES.has(item.sourceType) || !isValidMediaUrl(item.sourceType, item.sourceUrl)) continue;
+          const cleanUrl = sanitizeText(item.sourceUrl, 2048);
+          if (currentRoom.queue.some((q) => q.sourceUrl === cleanUrl)) continue;
+          currentRoom.queue.push({
+            id: nanoid(8),
+            sourceType: item.sourceType,
+            sourceUrl: cleanUrl,
+            sourceTitle: sanitizeText(item.sourceTitle, 120, 'Queued Media'),
+            addedBy: currentPeer.displayName,
+          });
+          addedCount += 1;
+        }
+        if (addedCount > 0) {
+          roomManager.broadcast(currentRoom, {
+            type: 'queue:update',
+            queue: [...currentRoom.queue],
+          });
+          roomManager.broadcast(currentRoom, {
+            type: 'system:notice',
+            text: `${currentPeer.displayName} added ${addedCount} item${addedCount === 1 ? '' : 's'} to the queue`,
+            timestamp: Date.now(),
+          });
+        }
         break;
       }
 

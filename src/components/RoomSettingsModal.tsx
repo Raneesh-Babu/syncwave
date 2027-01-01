@@ -396,6 +396,7 @@ export const RoomSettingsModal: React.FC<RoomSettingsModalProps> = ({
                 </div>
                 <ToggleSwitch
                   checked={audioMode}
+                  disabled={!isHost && settings.hostOnlyControls}
                   onChange={() => onToggleAudioMode()}
                 />
               </div>
