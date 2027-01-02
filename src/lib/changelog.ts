@@ -7,6 +7,14 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.66',
+    date: '02/01/2027',
+    title: 'Fix Repeating "New SyncWave Update Ready" Banner on Reload',
+    items: [
+      'Stopped the Service Worker update banner from triggering on initial registration of the already-loaded build, so reloading clears the banner cleanly.',
+    ],
+  },
+  {
     version: 'v3.65',
     date: '02/01/2027',
     title: 'PWA Versioned Cache & Resume Restore, Icon-Only Queue Deck & Seek Fix',

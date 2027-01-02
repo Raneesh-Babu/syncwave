@@ -163,27 +163,22 @@ export function App() {
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
-    let hadController = Boolean(navigator.serviceWorker.controller);
-    const onControllerChange = () => {
-      if (hadController) setSwUpdateReady(true);
-      hadController = true;
-    };
-    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
 
     let activeReg: ServiceWorkerRegistration | null = null;
+    let checkingForLaterUpdate = false;
     const swVersion = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev';
+    const swUrl = `/sw.js?v=${encodeURIComponent(swVersion)}`;
+
     void navigator.serviceWorker
-      .register(`/sw.js?v=${encodeURIComponent(swVersion)}`)
+      .register(swUrl)
       .then((reg) => {
         activeReg = reg;
-        if (reg.waiting && hadController) {
-          setSwUpdateReady(true);
-        }
         reg.addEventListener('updatefound', () => {
+          if (!checkingForLaterUpdate) return;
           const installing = reg.installing;
           if (!installing) return;
           installing.addEventListener('statechange', () => {
-            if (installing.state === 'installed' && hadController) {
+            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
               setSwUpdateReady(true);
             }
           });
@@ -192,8 +187,9 @@ export function App() {
       .catch(() => {});
 
     const onVisUpdate = () => {
-      if (document.visibilityState === 'visible') {
-        void activeReg?.update().catch(() => {});
+      if (document.visibilityState === 'visible' && activeReg) {
+        checkingForLaterUpdate = true;
+        void activeReg.update().catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVisUpdate);
@@ -211,7 +207,6 @@ export function App() {
 
     return () => {
       navigator.serviceWorker.removeEventListener('message', onSwMessage);
-      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
       document.removeEventListener('visibilitychange', onVisUpdate);
     };
   }, []);
