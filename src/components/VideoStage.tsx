@@ -129,6 +129,7 @@ interface VideoStageProps {
   isSomeoneSpeaking?: boolean;
   audioMode?: boolean;
   roomName?: string;
+  pipTrigger?: number;
   hasPrev?: boolean;
   hasNext?: boolean;
   onPrevTrack?: () => void;
@@ -156,6 +157,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   isSomeoneSpeaking = false,
   audioMode = false,
   roomName = 'SyncWave',
+  pipTrigger = 0,
   hasPrev = false,
   hasNext = false,
   onPrevTrack,
@@ -1015,6 +1017,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
   const docPipWindowRef = useRef<Window | null>(null);
   const stagePlaceholderRef = useRef<HTMLDivElement | null>(null);
+  const handleTogglePipRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    if (pipTrigger > 0) {
+      handleTogglePipRef.current();
+    }
+  }, [pipTrigger]);
 
   const handleTogglePip = async () => {
     // 1. If a Document PiP OS window is open, close it and restore stage
@@ -1099,6 +1108,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
     // 4. Universal In-App Draggable/Resizable Floating Mini-Player PiP fallback
     setIsPipActive((prev) => !prev);
+  };
+  handleTogglePipRef.current = () => {
+    void handleTogglePip();
   };
 
   const handleToggleFullscreen = async () => {

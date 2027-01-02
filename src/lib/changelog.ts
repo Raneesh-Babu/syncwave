@@ -7,6 +7,14 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.64',
+    date: '02/01/2027',
+    title: 'Full Media Control Deck in Queue Tab',
+    items: [
+      'Added a complete Media Control Deck at the top of the Queue tab (above the queue link input) with Now Playing + seek bar, Previous, -10s, Play/Pause, +10s, Next, Sync, Picture-in-Picture (PiP), Music Mode, Shuffle, Repeat (off/all/one), and Auto-Play Next.',
+    ],
+  },
+  {
     version: 'v3.63',
     date: '02/01/2027',
     title: 'Private Chat Music Toggle, Scheduled Ownership & Bundle Optimization',

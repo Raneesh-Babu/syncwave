@@ -217,6 +217,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [mediaProgress, setMediaProgress] = useState<{ cur: number; dur: number }>({ cur: 0, dur: 0 });
   const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
   const [shuffleMode, setShuffleMode] = useState(false);
+  const [pipTrigger, setPipTrigger] = useState(0);
   const localBlobsRef = useRef<Map<string, string>>(new Map());
   const prevAudioSourceKeyRef = useRef<string>('');
 
@@ -2520,6 +2521,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
               isSomeoneSpeaking={speakingPeerIds.size > 0}
               audioMode={audioMode || settings.roomMode === 'chat'}
               roomName={roomName}
+              pipTrigger={pipTrigger}
               hasPrev={queue.length > 1 && (currentQueueIdx > 0 || repeatMode === 'all')}
               hasNext={queue.length > 1 && (currentQueueIdx === -1 || currentQueueIdx + 1 < queue.length || repeatMode === 'all' || shuffleMode)}
               onPrevTrack={handlePrevTrack}
@@ -2818,6 +2820,51 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             onToggleMute={handleToggleMute}
             isOnline={isOnline}
             pendingChatCount={pendingChatCount}
+            playbackState={playbackState}
+            mediaProgress={mediaProgress}
+            audioMode={audioMode}
+            repeatMode={repeatMode}
+            shuffleMode={shuffleMode}
+            autoPlayNext={autoPlayNext}
+            onTogglePlayPause={() => {
+              if (!canControl) return;
+              const cur = computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
+              const action = playbackState.isPlaying ? 'pause' : 'play';
+              broadcastP2pPlayback(action, cur);
+              sendWs({ type: 'playback:update', action, position: cur });
+            }}
+            onSeekBy={(delta) => {
+              if (!canControl) return;
+              const cur = computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
+              const nextPos = Math.max(0, cur + delta);
+              const nowServer = clockSync.getEstimatedServerNow();
+              setPlaybackState((prev) => ({
+                ...prev,
+                basePosition: nextPos,
+                updatedAtServerTime: nowServer,
+              }));
+              broadcastP2pPlayback('seek', nextPos);
+              sendWs({ type: 'playback:update', action: 'seek', position: nextPos });
+            }}
+            onSeekTo={(pos) => {
+              if (!canControl) return;
+              const nowServer = clockSync.getEstimatedServerNow();
+              setPlaybackState((prev) => ({
+                ...prev,
+                basePosition: pos,
+                updatedAtServerTime: nowServer,
+              }));
+              broadcastP2pPlayback('seek', pos);
+              sendWs({ type: 'playback:update', action: 'seek', position: pos });
+            }}
+            onPrevTrack={handlePrevTrack}
+            onNextTrack={handleNextTrack}
+            onForceResync={handleForceResync}
+            onTogglePip={() => setPipTrigger((n) => n + 1)}
+            onToggleAudioMode={() => toggleRoomAudioMode()}
+            onCycleRepeat={() => setRepeatMode((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))}
+            onToggleShuffle={() => setShuffleMode((s) => !s)}
+            onToggleAutoPlayNext={() => setAutoPlayNext((v) => !v)}
           />
           </div>
         )}
