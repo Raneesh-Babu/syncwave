@@ -7,6 +7,15 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.61',
+    date: '02/01/2027',
+    title: 'Fix Post-Completion Video Load & Auto-Play Next Freeze',
+    items: [
+      'Fixed YouTube player getting stuck/auto-paused when loading a new video after the previous video completed (stopped suppressing user Play presses during cueVideoById and guarded ENDED state in the sync loop).',
+      'Enabled automatic playback when advancing via Queue Play or Auto-Play Next.',
+    ],
+  },
+  {
     version: 'v3.60',
     date: '02/01/2027',
     title: 'Instant Chat, No-Internet Modal, Slow-Network Queue & Rate-Limit Fix',

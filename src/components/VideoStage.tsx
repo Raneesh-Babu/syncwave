@@ -456,7 +456,6 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
 
       if (ytPlayerRef.current) {
-        suppressOutgoing(2000);
         lastAutoSeekAtRef.current = Date.now();
         const state = playbackStateRef.current;
         const targetPos = computeTargetPosition(
@@ -464,8 +463,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           clockSync.getEstimatedServerNow(),
         );
         if (state.isPlaying) {
+          suppressOutgoing(1500);
           ytPlayerRef.current.loadVideoById(videoId, targetPos);
         } else {
+          ignorePlayUntilRef.current = 0;
+          suppressPause(1200);
+          suppressSeek(1200);
           ytPlayerRef.current.cueVideoById(videoId, targetPos);
         }
         return;
@@ -488,9 +491,15 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           onReady: (e) => {
             if (cancelled) return;
             setYtReady(true);
-            suppressOutgoing(1500);
             const state = playbackStateRef.current;
             const targetPos = computeTargetPosition(state, clockSync.getEstimatedServerNow());
+            if (state.isPlaying) {
+              suppressOutgoing(1200);
+            } else {
+              ignorePlayUntilRef.current = 0;
+              suppressPause(1200);
+              suppressSeek(1200);
+            }
             if (targetPos > 1.0) {
               e.target.seekTo(targetPos, true);
             }
@@ -694,8 +703,14 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
     if (playbackState.sourceType === 'youtube' && ytPlayerRef.current && ytReady) {
       const player = ytPlayerRef.current;
+      const ytState = player.getPlayerState?.();
+      const YTState = window.YT?.PlayerState;
       const localPos = player.getCurrentTime();
-      if (Math.abs(localPos - targetPos) > 0.8) {
+      if (
+        ytState !== YTState?.ENDED &&
+        ytState !== -1 &&
+        Math.abs(localPos - targetPos) > 0.8
+      ) {
         suppressSeek(700);
         lastAutoSeekAtRef.current = Date.now();
         lastYtPosRef.current = targetPos;
@@ -704,14 +719,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       if (playbackState.playbackRate) {
         player.setPlaybackRate(playbackState.playbackRate);
       }
-      const ytState = player.getPlayerState?.();
       if (playbackState.isPlaying) {
-        if (ytState !== window.YT?.PlayerState.PLAYING) {
+        if (ytState !== YTState?.PLAYING) {
           suppressPlay(550);
           player.playVideo();
         }
       } else {
-        if (ytState !== window.YT?.PlayerState.PAUSED && ytState !== window.YT?.PlayerState.CUED) {
+        if (ytState === YTState?.PLAYING || ytState === YTState?.BUFFERING) {
           suppressPause(550);
           player.pauseVideo();
         }
@@ -750,6 +764,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     playbackState.updatedAtServerTime,
     playbackState.playbackRate,
     playbackState.sourceType,
+    playbackState.sourceUrl,
     ytReady,
     gdriveFallbackPreview,
     clockSync,

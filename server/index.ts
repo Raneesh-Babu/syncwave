@@ -1520,13 +1520,14 @@ function loadMediaIntoRoom(
   sourceUrl: string,
   sourceTitle: string,
   triggeredBy: string,
+  autoPlay = false,
 ) {
   const now = Date.now();
   room.playbackState.sourceType = sourceType;
   room.playbackState.sourceUrl = sourceUrl;
   room.playbackState.sourceTitle = sanitizeText(sourceTitle, 120, 'Shared Media');
   room.playbackState.basePosition = 0;
-  room.playbackState.isPlaying = false;
+  room.playbackState.isPlaying = autoPlay;
   room.playbackState.playbackRate = 1;
   room.playbackState.updatedAtServerTime = now;
   room.subtitleTrack = null;
@@ -2532,7 +2533,7 @@ wss.on('connection', (ws: WebSocket, req) => {
         const idx = currentRoom.queue.findIndex((q) => q.id === msg.itemId);
         if (idx === -1) return;
         const chosen = currentRoom.queue[idx];
-        loadMediaIntoRoom(currentRoom, chosen.sourceType, chosen.sourceUrl, chosen.sourceTitle, currentPeer.displayName);
+        loadMediaIntoRoom(currentRoom, chosen.sourceType, chosen.sourceUrl, chosen.sourceTitle, currentPeer.displayName, true);
         break;
       }
 
@@ -2576,7 +2577,7 @@ wss.on('connection', (ws: WebSocket, req) => {
         );
         const nextIdx = playingIdx >= 0 && playingIdx + 1 < currentRoom.queue.length ? playingIdx + 1 : 0;
         const nextItem = currentRoom.queue[nextIdx];
-        loadMediaIntoRoom(currentRoom, nextItem.sourceType, nextItem.sourceUrl, nextItem.sourceTitle, 'Queue');
+        loadMediaIntoRoom(currentRoom, nextItem.sourceType, nextItem.sourceUrl, nextItem.sourceTitle, 'Queue', true);
         break;
       }
 
