@@ -7,6 +7,14 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.68',
+    date: '02/01/2027',
+    title: 'Modern Sleek Video Player Layout',
+    items: [
+      'Redesigned the YouTube player overlay into a modern YouTube/Netflix-style layout with top vignette title bar, centered translucent -10s / Play-Pause / +10s cluster, double-tap left/right to seek, cyan-filled scrubber track, and a unified bottom bar with Mute, PiP, and Fullscreen.',
+    ],
+  },
+  {
     version: 'v3.67',
     date: '02/01/2027',
     title: 'Normal Player Overlay for YouTube, Auto-Next & Queue Reorder Fix',

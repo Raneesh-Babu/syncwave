@@ -21,6 +21,8 @@ import {
   SkipForward,
   Sparkles,
   Upload,
+  Volume2,
+  VolumeX,
   X,
   Youtube,
 } from 'lucide-react';
@@ -198,6 +200,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [ytControlsVisible, setYtControlsVisible] = useState(true);
   const ytHideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [ytTime, setYtTime] = useState<{ cur: number; dur: number }>({ cur: 0, dur: 0 });
+  const [ytMuted, setYtMuted] = useState(false);
+  const [ytSeekFeedback, setYtSeekFeedback] = useState<string | null>(null);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [gdriveFallbackPreview, setGdriveFallbackPreview] = useState(false);
@@ -1292,76 +1297,169 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
-      {/* YouTube Container with SyncWave Normal Player Overlay */}
+      {/* YouTube Container with Modern Normal-Player Overlay */}
       {playbackState.sourceType === 'youtube' && (
         <>
           <div ref={ytContainerRef} className="w-full h-full pointer-events-none" />
-          {!audioMode && (
-            <div
-              className="absolute inset-0 z-[6] flex flex-col justify-between"
-              onMouseMove={() => {
-                setYtControlsVisible(true);
-                if (ytHideTimerRef.current) clearTimeout(ytHideTimerRef.current);
-                if (playbackState.isPlaying) {
-                  ytHideTimerRef.current = setTimeout(() => setYtControlsVisible(false), 2600);
+          {!audioMode && (() => {
+            const pct = ytTime.dur > 0 ? Math.min(100, Math.max(0, (ytTime.cur / ytTime.dur) * 100)) : 0;
+            const showUi = !playbackState.isPlaying || ytControlsVisible;
+            const bumpControlsTimer = () => {
+              setYtControlsVisible(true);
+              if (ytHideTimerRef.current) clearTimeout(ytHideTimerRef.current);
+              if (playbackState.isPlaying) {
+                ytHideTimerRef.current = setTimeout(() => setYtControlsVisible(false), 2600);
+              }
+            };
+            const triggerTogglePlay = () => {
+              if (!canControl) return;
+              const player = ytPlayerRef.current;
+              const cur =
+                player?.getCurrentTime?.() ??
+                computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
+              lastUserActionAtRef.current = Date.now();
+              const action = playbackState.isPlaying ? 'pause' : 'play';
+              if (player) {
+                if (action === 'play') {
+                  suppressPlay(600);
+                  player.playVideo();
+                } else {
+                  suppressPause(600);
+                  player.pauseVideo();
                 }
-              }}
-              onClick={() => {
-                setYtControlsVisible(true);
-                if (ytHideTimerRef.current) clearTimeout(ytHideTimerRef.current);
-                if (playbackState.isPlaying) {
-                  ytHideTimerRef.current = setTimeout(() => setYtControlsVisible(false), 2600);
-                }
-              }}
-            >
-              <div />
-              {/* Center Play/Pause Tap Button */}
-              <div
-                className={`flex items-center justify-center transition-opacity duration-200 ${
-                  !playbackState.isPlaying || ytControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                }`}
-              >
-                <button
-                  type="button"
-                  disabled={!canControl}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (!canControl) return;
-                    const player = ytPlayerRef.current;
-                    const cur = player?.getCurrentTime?.() ?? computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
-                    lastUserActionAtRef.current = Date.now();
-                    const action = playbackState.isPlaying ? 'pause' : 'play';
-                    if (player) {
-                      if (action === 'play') {
-                        suppressPlay(600);
-                        player.playVideo();
-                      } else {
-                        suppressPause(600);
-                        player.pauseVideo();
-                      }
-                    }
-                    onPlaybackAction(action, cur);
-                  }}
-                  className="w-14 h-14 rounded-full bg-black/65 hover:bg-black/80 border border-white/20 backdrop-blur-md flex items-center justify-center text-white shadow-2xl transition-transform active:scale-95 disabled:opacity-40"
-                  title={playbackState.isPlaying ? 'Pause' : 'Play'}
-                  aria-label={playbackState.isPlaying ? 'Pause' : 'Play'}
-                >
-                  {playbackState.isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
-                </button>
-              </div>
+              }
+              onPlaybackAction(action, cur);
+            };
+            const triggerSeekBy = (delta: number) => {
+              if (!canControl) return;
+              const cur = ytPlayerRef.current?.getCurrentTime?.() ?? ytTime.cur;
+              const nextPos = Math.max(0, ytTime.dur > 0 ? Math.min(ytTime.dur, cur + delta) : cur + delta);
+              lastUserActionAtRef.current = Date.now();
+              setYtTime((prev) => ({ ...prev, cur: nextPos }));
+              if (ytPlayerRef.current) {
+                suppressSeek(700);
+                ytPlayerRef.current.seekTo(nextPos, true);
+              }
+              onPlaybackAction('seek', nextPos);
+              setYtSeekFeedback(delta > 0 ? `+${delta}s` : `${delta}s`);
+              setTimeout(() => setYtSeekFeedback(null), 650);
+            };
 
-              {/* Bottom Normal-Player Control Bar */}
+            return (
               <div
-                onClick={(e) => e.stopPropagation()}
-                className={`bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3 pt-6 pb-2.5 space-y-1.5 transition-opacity duration-200 ${
-                  !playbackState.isPlaying || ytControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
-                }`}
+                className="absolute inset-0 z-20 flex flex-col justify-between select-none"
+                onMouseMove={bumpControlsTimer}
+                onClick={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = e.clientX - rect.left;
+                  const side: 'left' | 'right' = x < rect.width / 2 ? 'left' : 'right';
+                  const now = Date.now();
+                  if (lastTapRef.current && now - lastTapRef.current.time < 280 && lastTapRef.current.side === side) {
+                    lastTapRef.current = null;
+                    triggerSeekBy(side === 'left' ? -10 : 10);
+                    bumpControlsTimer();
+                    return;
+                  }
+                  lastTapRef.current = { time: now, side };
+                  bumpControlsTimer();
+                }}
               >
-                {ytTime.dur > 0 && (
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono text-slate-200 shrink-0">
-                      {Math.floor(ytTime.cur / 60)}:{String(Math.floor(ytTime.cur % 60)).padStart(2, '0')}
-                    </span>
+                {/* Top Vignette Header */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`bg-gradient-to-b from-black/80 via-black/30 to-transparent px-3.5 pt-3 pb-6 flex items-center justify-between gap-3 transition-opacity duration-200 ${
+                    showUi ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  <p className="text-xs sm:text-sm font-semibold text-white truncate drop-shadow">
+                    {playbackState.sourceTitle}
+                  </p>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setMuteReactions((v) => !v)}
+                      className={`p-1.5 rounded-full backdrop-blur-md transition-colors ${
+                        muteReactions ? 'bg-black/45 text-slate-400' : 'bg-black/55 hover:bg-black/75 text-amber-300'
+                      }`}
+                      title={muteReactions ? 'Show floating reactions' : 'Hide floating reactions'}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Center Modern Transport Cluster */}
+                <div
+                  className={`flex items-center justify-center gap-5 sm:gap-7 transition-opacity duration-200 ${
+                    showUi || ytSeekFeedback ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  {ytSeekFeedback ? (
+                    <div className="px-4 py-2 rounded-full bg-black/75 backdrop-blur-md border border-white/20 text-sm font-bold text-[#00E5FF] shadow-xl">
+                      {ytSeekFeedback}
+                    </div>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!canControl}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerSeekBy(-10);
+                          bumpControlsTimer();
+                        }}
+                        className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/50 hover:bg-black/75 border border-white/15 backdrop-blur-md flex items-center justify-center text-white shadow-lg transition-transform active:scale-90 disabled:opacity-35"
+                        title="Back 10s"
+                        aria-label="Back 10s"
+                      >
+                        <RotateCcw className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!canControl}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerTogglePlay();
+                          bumpControlsTimer();
+                        }}
+                        className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-black/60 hover:bg-black/80 border border-white/25 backdrop-blur-md flex items-center justify-center text-white shadow-2xl transition-transform active:scale-95 disabled:opacity-40"
+                        title={playbackState.isPlaying ? 'Pause' : 'Play'}
+                        aria-label={playbackState.isPlaying ? 'Pause' : 'Play'}
+                      >
+                        {playbackState.isPlaying ? (
+                          <Pause className="w-6 h-6 sm:w-7 sm:h-7" />
+                        ) : (
+                          <Play className="w-6 h-6 sm:w-7 sm:h-7 ml-0.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!canControl}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerSeekBy(10);
+                          bumpControlsTimer();
+                        }}
+                        className="w-10 h-10 sm:w-11 sm:h-11 rounded-full bg-black/50 hover:bg-black/75 border border-white/15 backdrop-blur-md flex items-center justify-center text-white shadow-lg transition-transform active:scale-90 disabled:opacity-35"
+                        title="Forward 10s"
+                        aria-label="Forward 10s"
+                      >
+                        <RotateCw className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* Bottom Sleek Scrubber & Unified Control Bar */}
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className={`bg-gradient-to-t from-black/90 via-black/55 to-transparent px-3.5 pt-7 pb-2.5 space-y-2 transition-opacity duration-200 ${
+                    showUi ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                >
+                  {ytTime.dur > 0 && (
                     <input
                       type="range"
                       min={0}
@@ -1377,105 +1475,119 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                           ytPlayerRef.current.seekTo(nextPos, true);
                         }
                         onPlaybackAction('seek', nextPos);
+                        bumpControlsTimer();
                       }}
-                      className="flex-1 h-1 accent-[#00E5FF] cursor-pointer disabled:opacity-40"
+                      style={{
+                        background: `linear-gradient(to right, #00E5FF ${pct}%, rgba(255,255,255,0.28) ${pct}%)`,
+                      }}
+                      className="w-full h-1 hover:h-1.5 rounded-full appearance-none cursor-pointer accent-[#00E5FF] transition-all disabled:opacity-40"
                     />
-                    <span className="text-[10px] font-mono text-slate-300 shrink-0">
-                      {Math.floor(ytTime.dur / 60)}:{String(Math.floor(ytTime.dur % 60)).padStart(2, '0')}
-                    </span>
-                  </div>
-                )}
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    {(hasPrev || hasNext) && (
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 sm:gap-2">
                       <button
                         type="button"
-                        disabled={!canControl || !hasPrev}
-                        onClick={() => onPrevTrack?.()}
-                        className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
-                        title="Previous"
+                        disabled={!canControl}
+                        onClick={() => {
+                          triggerTogglePlay();
+                          bumpControlsTimer();
+                        }}
+                        className="p-1.5 rounded-full hover:bg-white/15 text-white disabled:opacity-35"
+                        title={playbackState.isPlaying ? 'Pause' : 'Play'}
                       >
-                        <SkipBack className="w-3.5 h-3.5" />
+                        {playbackState.isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      disabled={!canControl}
-                      onClick={() => {
-                        const cur = ytPlayerRef.current?.getCurrentTime?.() ?? ytTime.cur;
-                        const nextPos = Math.max(0, cur - 10);
-                        lastUserActionAtRef.current = Date.now();
-                        setYtTime((prev) => ({ ...prev, cur: nextPos }));
-                        if (ytPlayerRef.current) {
-                          suppressSeek(700);
-                          ytPlayerRef.current.seekTo(nextPos, true);
-                        }
-                        onPlaybackAction('seek', nextPos);
-                      }}
-                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
-                      title="Back 10s"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canControl}
-                      onClick={() => {
-                        const player = ytPlayerRef.current;
-                        const cur = player?.getCurrentTime?.() ?? ytTime.cur;
-                        lastUserActionAtRef.current = Date.now();
-                        const action = playbackState.isPlaying ? 'pause' : 'play';
-                        if (player) {
-                          if (action === 'play') {
-                            suppressPlay(600);
-                            player.playVideo();
+                      {(hasPrev || hasNext) && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={!canControl || !hasPrev}
+                            onClick={() => onPrevTrack?.()}
+                            className="p-1.5 rounded-full hover:bg-white/15 text-white disabled:opacity-35"
+                            title="Previous"
+                          >
+                            <SkipBack className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!canControl || !hasNext}
+                            onClick={() => onNextTrack?.()}
+                            className="p-1.5 rounded-full hover:bg-white/15 text-white disabled:opacity-35"
+                            title="Next"
+                          >
+                            <SkipForward className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const p = ytPlayerRef.current;
+                          if (!p) return;
+                          if (ytMuted) {
+                            p.unMute?.();
+                            setYtMuted(false);
                           } else {
-                            suppressPause(600);
-                            player.pauseVideo();
+                            p.mute?.();
+                            setYtMuted(true);
                           }
-                        }
-                        onPlaybackAction(action, cur);
-                      }}
-                      className="p-1.5 rounded-lg bg-[#00E5FF] text-slate-950 font-bold disabled:opacity-35"
-                      title={playbackState.isPlaying ? 'Pause' : 'Play'}
-                    >
-                      {playbackState.isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!canControl}
-                      onClick={() => {
-                        const cur = ytPlayerRef.current?.getCurrentTime?.() ?? ytTime.cur;
-                        const nextPos = cur + 10;
-                        lastUserActionAtRef.current = Date.now();
-                        setYtTime((prev) => ({ ...prev, cur: nextPos }));
-                        if (ytPlayerRef.current) {
-                          suppressSeek(700);
-                          ytPlayerRef.current.seekTo(nextPos, true);
-                        }
-                        onPlaybackAction('seek', nextPos);
-                      }}
-                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
-                      title="Forward 10s"
-                    >
-                      <RotateCw className="w-3.5 h-3.5" />
-                    </button>
-                    {(hasPrev || hasNext) && (
+                        }}
+                        className="p-1.5 rounded-full hover:bg-white/15 text-white"
+                        title={ytMuted ? 'Unmute' : 'Mute'}
+                      >
+                        {ytMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+                      </button>
+                      {ytTime.dur > 0 && (
+                        <span className="text-[11px] font-mono text-slate-200 tabular-nums">
+                          {Math.floor(ytTime.cur / 60)}:{String(Math.floor(ytTime.cur % 60)).padStart(2, '0')}
+                          <span className="text-slate-400">
+                            {' / '}
+                            {Math.floor(ytTime.dur / 60)}:{String(Math.floor(ytTime.dur % 60)).padStart(2, '0')}
+                          </span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {canUsePip && (
+                        <button
+                          type="button"
+                          onClick={handleTogglePip}
+                          className={`p-1.5 rounded-full hover:bg-white/15 ${
+                            isPipActive ? 'text-[#00E5FF]' : 'text-white'
+                          }`}
+                          title="Picture-in-Picture (P)"
+                        >
+                          <PictureInPicture2 className="w-4 h-4" />
+                        </button>
+                      )}
+                      {isFullscreen && (
+                        <button
+                          type="button"
+                          onClick={() => setShowFullscreenChat((v) => !v)}
+                          className={`p-1.5 rounded-full hover:bg-white/15 ${
+                            showFullscreenChat ? 'text-[#00E5FF]' : 'text-white'
+                          }`}
+                          title="Toggle Fullscreen Chat"
+                        >
+                          <MessageSquare className="w-4 h-4" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        disabled={!canControl || !hasNext}
-                        onClick={() => onNextTrack?.()}
-                        className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
-                        title="Next"
+                        onClick={handleToggleFullscreen}
+                        className="p-1.5 rounded-full hover:bg-white/15 text-white"
+                        title="Fullscreen (F)"
                       >
-                        <SkipForward className="w-3.5 h-3.5" />
+                        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
                       </button>
-                    )}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </>
       )}
 
@@ -1735,8 +1847,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
-      {/* Top-left floating toolbar (auto-hides after 2s, shows on touch/hover) */}
-      {playbackState.sourceType !== 'none' && pipControlsVisible && (
+      {/* Top-left floating toolbar (hidden when YouTube unified overlay is active) */}
+      {playbackState.sourceType !== 'none' &&
+        !(playbackState.sourceType === 'youtube' && !audioMode) &&
+        pipControlsVisible && (
         <div className="absolute top-3 left-3 flex items-center gap-1.5 z-20 transition-opacity duration-200">
           {canUsePip && (
             <button
