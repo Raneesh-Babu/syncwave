@@ -218,6 +218,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const [repeatMode, setRepeatMode] = useState<'off' | 'all' | 'one'>('off');
   const [shuffleMode, setShuffleMode] = useState(false);
   const [pipTrigger, setPipTrigger] = useState(0);
+  const [activeQueueItemId, setActiveQueueItemId] = useState<string | null>(null);
   const localBlobsRef = useRef<Map<string, string>>(new Map());
   const prevAudioSourceKeyRef = useRef<string>('');
 
@@ -1566,13 +1567,18 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
   const currentQueueIdx = useMemo(() => {
     if (!queue.length) return -1;
+    if (activeQueueItemId) {
+      const byId = queue.findIndex((q) => q.id === activeQueueItemId && q.sourceUrl === playbackState.sourceUrl);
+      if (byId !== -1) return byId;
+    }
     return queue.findIndex((q) => q.sourceUrl === playbackState.sourceUrl);
-  }, [queue, playbackState.sourceUrl]);
+  }, [queue, activeQueueItemId, playbackState.sourceUrl]);
 
   const playQueueAt = useCallback(
     (idx: number) => {
       if (!canControl || idx < 0 || idx >= queue.length) return;
       const item = queue[idx];
+      setActiveQueueItemId(item.id);
       if (item.sourceType === 'local' && localBlobsRef.current.has(item.sourceUrl)) {
         setLocalFileUrl(localBlobsRef.current.get(item.sourceUrl) || null);
       }
@@ -2795,7 +2801,10 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             onAddQueueItem={(item) => sendWs({ type: 'queue:add', item })}
             onAddQueueBatch={(items) => sendWs({ type: 'queue:add-batch', items })}
             onRemoveQueueItem={(itemId) => sendWs({ type: 'queue:remove', itemId })}
-            onPlayQueueItem={(itemId) => sendWs({ type: 'queue:play', itemId })}
+            onPlayQueueItem={(itemId) => {
+              setActiveQueueItemId(itemId);
+              sendWs({ type: 'queue:play', itemId });
+            }}
             onReorderQueueItem={(itemId, direction) => sendWs({ type: 'queue:reorder', itemId, direction })}
             onVoteQueueItem={(itemId) => sendWs({ type: 'queue:vote', itemId })}
             currentSourceUrl={playbackState.sourceUrl}

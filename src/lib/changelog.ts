@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.67',
+    date: '02/01/2027',
+    title: 'Normal Player Overlay for YouTube, Auto-Next & Queue Reorder Fix',
+    items: [
+      'Switched YouTube playback to controls:0 with SyncWave’s custom normal-player overlay (center Play/Pause tap button, live seek bar, Prev, -10s, +10s, Next) so screen controls always stay synced.',
+      'Fixed Auto-Next Play by ignoring YTState.ENDED in the 1s drift loop and debouncing double ENDED events.',
+      'Tracked activeQueueItemId so Queue reordering and duplicate items stay accurately synced during Auto-Next.',
+    ],
+  },
+  {
     version: 'v3.66',
     date: '02/01/2027',
     title: 'Fix Repeating "New SyncWave Update Ready" Banner on Reload',

@@ -183,6 +183,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const lastYtPosRef = useRef<number>(0);
   const lastAutoSeekAtRef = useRef<number>(0);
   const lastUserActionAtRef = useRef<number>(0);
+  const lastEndedAtRef = useRef<number>(0);
   const isBufferingRef = useRef<boolean>(false);
   const playbackStateRef = useRef<PlaybackState>(playbackState);
   playbackStateRef.current = playbackState;
@@ -194,6 +195,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   canControlRef.current = canControl;
 
   const [ytReady, setYtReady] = useState(false);
+  const [ytControlsVisible, setYtControlsVisible] = useState(true);
+  const ytHideTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [ytTime, setYtTime] = useState<{ cur: number; dur: number }>({ cur: 0, dur: 0 });
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [gdriveFallbackPreview, setGdriveFallbackPreview] = useState(false);
@@ -369,6 +373,11 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         dur = Number.isFinite(videoRef.current.duration) ? videoRef.current.duration : 0;
       }
       onProgressUpdate?.(cur, dur);
+      if (playbackState.sourceType === 'youtube') {
+        setYtTime((prev) =>
+          Math.abs(prev.cur - cur) < 0.8 && Math.abs(prev.dur - dur) < 0.8 ? prev : { cur, dur },
+        );
+      }
       if ('mediaSession' in navigator && typeof navigator.mediaSession.setPositionState === 'function' && dur > 0 && Number.isFinite(dur)) {
         try {
           navigator.mediaSession.setPositionState({
@@ -494,6 +503,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         videoId,
         playerVars: {
           autoplay: playbackStateRef.current.isPlaying ? 1 : 0,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
@@ -525,6 +537,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             const YTState = window.YT?.PlayerState;
             if (!YTState) return;
             if (e.data === YTState.ENDED) {
+              const nowEnd = Date.now();
+              if (nowEnd - lastEndedAtRef.current < 1500) return;
+              lastEndedAtRef.current = nowEnd;
               onVideoEndedRef.current();
               return;
             }
@@ -813,6 +828,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         if (
           ytState === window.YT?.PlayerState.BUFFERING ||
           ytState === window.YT?.PlayerState.CUED ||
+          ytState === window.YT?.PlayerState.ENDED ||
           ytState === -1
         ) {
           onTelemetryUpdate(null, state.isPlaying ? 'buffering' : 'synced');
@@ -1276,9 +1292,191 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
-      {/* YouTube Container */}
+      {/* YouTube Container with SyncWave Normal Player Overlay */}
       {playbackState.sourceType === 'youtube' && (
-        <div ref={ytContainerRef} className="w-full h-full" />
+        <>
+          <div ref={ytContainerRef} className="w-full h-full pointer-events-none" />
+          {!audioMode && (
+            <div
+              className="absolute inset-0 z-[6] flex flex-col justify-between"
+              onMouseMove={() => {
+                setYtControlsVisible(true);
+                if (ytHideTimerRef.current) clearTimeout(ytHideTimerRef.current);
+                if (playbackState.isPlaying) {
+                  ytHideTimerRef.current = setTimeout(() => setYtControlsVisible(false), 2600);
+                }
+              }}
+              onClick={() => {
+                setYtControlsVisible(true);
+                if (ytHideTimerRef.current) clearTimeout(ytHideTimerRef.current);
+                if (playbackState.isPlaying) {
+                  ytHideTimerRef.current = setTimeout(() => setYtControlsVisible(false), 2600);
+                }
+              }}
+            >
+              <div />
+              {/* Center Play/Pause Tap Button */}
+              <div
+                className={`flex items-center justify-center transition-opacity duration-200 ${
+                  !playbackState.isPlaying || ytControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={!canControl}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!canControl) return;
+                    const player = ytPlayerRef.current;
+                    const cur = player?.getCurrentTime?.() ?? computeTargetPosition(playbackState, clockSync.getEstimatedServerNow());
+                    lastUserActionAtRef.current = Date.now();
+                    const action = playbackState.isPlaying ? 'pause' : 'play';
+                    if (player) {
+                      if (action === 'play') {
+                        suppressPlay(600);
+                        player.playVideo();
+                      } else {
+                        suppressPause(600);
+                        player.pauseVideo();
+                      }
+                    }
+                    onPlaybackAction(action, cur);
+                  }}
+                  className="w-14 h-14 rounded-full bg-black/65 hover:bg-black/80 border border-white/20 backdrop-blur-md flex items-center justify-center text-white shadow-2xl transition-transform active:scale-95 disabled:opacity-40"
+                  title={playbackState.isPlaying ? 'Pause' : 'Play'}
+                  aria-label={playbackState.isPlaying ? 'Pause' : 'Play'}
+                >
+                  {playbackState.isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6 ml-0.5" />}
+                </button>
+              </div>
+
+              {/* Bottom Normal-Player Control Bar */}
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className={`bg-gradient-to-t from-black/85 via-black/45 to-transparent px-3 pt-6 pb-2.5 space-y-1.5 transition-opacity duration-200 ${
+                  !playbackState.isPlaying || ytControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                }`}
+              >
+                {ytTime.dur > 0 && (
+                  <div className="flex items-center gap-2">
+                    <span className="text-[10px] font-mono text-slate-200 shrink-0">
+                      {Math.floor(ytTime.cur / 60)}:{String(Math.floor(ytTime.cur % 60)).padStart(2, '0')}
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={Math.max(1, Math.floor(ytTime.dur))}
+                      value={Math.min(ytTime.dur, Math.floor(ytTime.cur))}
+                      disabled={!canControl}
+                      onChange={(e) => {
+                        const nextPos = Number(e.target.value);
+                        lastUserActionAtRef.current = Date.now();
+                        setYtTime((prev) => ({ ...prev, cur: nextPos }));
+                        if (ytPlayerRef.current) {
+                          suppressSeek(700);
+                          ytPlayerRef.current.seekTo(nextPos, true);
+                        }
+                        onPlaybackAction('seek', nextPos);
+                      }}
+                      className="flex-1 h-1 accent-[#00E5FF] cursor-pointer disabled:opacity-40"
+                    />
+                    <span className="text-[10px] font-mono text-slate-300 shrink-0">
+                      {Math.floor(ytTime.dur / 60)}:{String(Math.floor(ytTime.dur % 60)).padStart(2, '0')}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    {(hasPrev || hasNext) && (
+                      <button
+                        type="button"
+                        disabled={!canControl || !hasPrev}
+                        onClick={() => onPrevTrack?.()}
+                        className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
+                        title="Previous"
+                      >
+                        <SkipBack className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!canControl}
+                      onClick={() => {
+                        const cur = ytPlayerRef.current?.getCurrentTime?.() ?? ytTime.cur;
+                        const nextPos = Math.max(0, cur - 10);
+                        lastUserActionAtRef.current = Date.now();
+                        setYtTime((prev) => ({ ...prev, cur: nextPos }));
+                        if (ytPlayerRef.current) {
+                          suppressSeek(700);
+                          ytPlayerRef.current.seekTo(nextPos, true);
+                        }
+                        onPlaybackAction('seek', nextPos);
+                      }}
+                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
+                      title="Back 10s"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canControl}
+                      onClick={() => {
+                        const player = ytPlayerRef.current;
+                        const cur = player?.getCurrentTime?.() ?? ytTime.cur;
+                        lastUserActionAtRef.current = Date.now();
+                        const action = playbackState.isPlaying ? 'pause' : 'play';
+                        if (player) {
+                          if (action === 'play') {
+                            suppressPlay(600);
+                            player.playVideo();
+                          } else {
+                            suppressPause(600);
+                            player.pauseVideo();
+                          }
+                        }
+                        onPlaybackAction(action, cur);
+                      }}
+                      className="p-1.5 rounded-lg bg-[#00E5FF] text-slate-950 font-bold disabled:opacity-35"
+                      title={playbackState.isPlaying ? 'Pause' : 'Play'}
+                    >
+                      {playbackState.isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canControl}
+                      onClick={() => {
+                        const cur = ytPlayerRef.current?.getCurrentTime?.() ?? ytTime.cur;
+                        const nextPos = cur + 10;
+                        lastUserActionAtRef.current = Date.now();
+                        setYtTime((prev) => ({ ...prev, cur: nextPos }));
+                        if (ytPlayerRef.current) {
+                          suppressSeek(700);
+                          ytPlayerRef.current.seekTo(nextPos, true);
+                        }
+                        onPlaybackAction('seek', nextPos);
+                      }}
+                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
+                      title="Forward 10s"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                    </button>
+                    {(hasPrev || hasNext) && (
+                      <button
+                        type="button"
+                        disabled={!canControl || !hasNext}
+                        onClick={() => onNextTrack?.()}
+                        className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-35"
+                        title="Next"
+                      >
+                        <SkipForward className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       {/* Google Drive Fallback Preview Embed */}
