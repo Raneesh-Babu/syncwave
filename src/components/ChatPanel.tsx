@@ -228,6 +228,8 @@ interface ChatPanelProps {
   speakingPeerIds?: Set<string>;
   onToggleVoice: () => void;
   onToggleMute: () => void;
+  isOnline?: boolean;
+  pendingChatCount?: number;
 }
 
 const QUICK_REACTIONS = ['🍿', '😂', '😮', '❤️', '🚀', '🔥', '👍'];
@@ -443,6 +445,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
   speakingPeerIds,
   onToggleVoice,
   onToggleMute,
+  isOnline = true,
+  pendingChatCount = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<'chat' | 'queue' | 'people'>('chat');
   const [draft, setDraft] = useState('');
@@ -826,6 +830,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
         return;
       }
     }
+    if (!isOnline) return;
     triggerHaptic(10);
     onSendMessage(trimmed, undefined, replyingTo ?? undefined);
     setDraft('');
@@ -1350,6 +1355,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                   </button>
                 </div>
               )}
+              {pendingChatCount > 0 && (
+                <div className="mb-1.5 px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[11px] font-medium text-amber-300">
+                  Slow network — syncing {pendingChatCount} queued message{pendingChatCount === 1 ? '' : 's'}…
+                </div>
+              )}
               <form
                 onSubmit={handleSubmit}
                 className="flex items-center gap-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
@@ -1451,8 +1461,14 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                         handleSubmit(e);
                       }
                     }}
-                    disabled={!settings.chatEnabled && !isHost}
-                    placeholder={!settings.chatEnabled && !isHost ? 'Chat paused…' : 'Chat'}
+                    disabled={(!settings.chatEnabled && !isHost) || !isOnline}
+                    placeholder={
+                      !isOnline
+                        ? 'No internet — unable to send'
+                        : !settings.chatEnabled && !isHost
+                          ? 'Chat paused…'
+                          : 'Chat'
+                    }
                     maxLength={1000}
                     className={`flex-1 bg-transparent text-sm outline-none min-w-0 ${
                       isLightChat
@@ -1539,11 +1555,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                         handleSubmit(e);
                       }
                     }}
-                    disabled={!settings.chatEnabled && !isHost}
+                    disabled={(!settings.chatEnabled && !isHost) || !isOnline}
                     placeholder={
-                      !settings.chatEnabled && !isHost
-                        ? 'Chat paused by host…'
-                        : 'Message party or @12:30…'
+                      !isOnline
+                        ? 'No internet — unable to send…'
+                        : !settings.chatEnabled && !isHost
+                          ? 'Chat paused by host…'
+                          : 'Message party or @12:30…'
                     }
                     maxLength={1000}
                     className="flex-1 bg-[#090B10] border border-white/10 focus:border-[#00E5FF]/60 disabled:opacity-50 rounded-xl px-3 py-2 text-xs sm:text-sm text-white placeholder:text-slate-500 outline-none transition-colors min-w-0"
@@ -1576,10 +1594,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
 
               <button
                 type="submit"
-                disabled={!draft.trim()}
+                disabled={!draft.trim() || !isOnline}
                 onMouseDown={(e) => e.preventDefault()}
                 onTouchStart={(e) => {
-                  if (draft.trim()) {
+                  if (draft.trim() && isOnline) {
                     e.preventDefault();
                     handleSubmit(e);
                   }

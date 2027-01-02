@@ -7,6 +7,17 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.60',
+    date: '02/01/2027',
+    title: 'Instant Chat, No-Internet Modal, Slow-Network Queue & Rate-Limit Fix',
+    items: [
+      'Added optimistic message rendering so sent chat messages appear immediately without waiting for a server round-trip.',
+      'Added a No-Internet Connection modal and disabled sending when offline, plus automatic outgoing message queueing & flushing on slow or reconnecting networks.',
+      'Fixed recurring rate-limit errors by exempting lightweight typing/seen/heartbeat/WebRTC signals from WS limits and raising API rate thresholds.',
+      'Removed personal name references from all UI labels, placeholders, error messages, and logs.',
+    ],
+  },
+  {
     version: 'v3.59',
     date: '01/01/2027',
     title: 'Room-Synced Music Mode, YouTube Playlist Import & Real Video Titles',
@@ -37,10 +48,10 @@ export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
     version: 'v3.56',
     date: '31/12/2026',
-    title: 'Admin Console (@raneesh Only)',
+    title: 'Admin Console (Admin Only)',
     items: [
-      'Added an @raneesh-only Admin Console (server-verified via userToken + activeSessionId) with Overview KPIs, Live Rooms inspector/kick/end controls, User moderation (disconnect, ban/unban, delete), and Global Broadcasts.',
-      'Enforced strict metadata-only projection (zero E2EE messages, passphrases, or tokens exposed) plus [ADMIN_AUDIT] logging and @raneesh self-protection.',
+      'Added an admin-only Console (server-verified via userToken + activeSessionId) with Overview KPIs, Live Rooms inspector/kick/end controls, User moderation (disconnect, ban/unban, delete), and Global Broadcasts.',
+      'Enforced strict metadata-only projection (zero E2EE messages, passphrases, or tokens exposed) plus [ADMIN_AUDIT] logging and administrator self-protection.',
     ],
   },
   {

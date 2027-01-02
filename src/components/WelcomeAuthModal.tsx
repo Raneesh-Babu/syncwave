@@ -258,7 +258,7 @@ export const WelcomeAuthModal: React.FC<WelcomeAuthModalProps> = ({
                       type="text"
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="e.g. Raneesh Babu"
+                      placeholder="e.g. Alex Rivera"
                       maxLength={32}
                       required
                       className="w-full bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF] rounded-xl pl-10 pr-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 outline-none transition-colors"

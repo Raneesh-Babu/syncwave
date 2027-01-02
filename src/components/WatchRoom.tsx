@@ -74,6 +74,7 @@ interface WatchRoomProps {
   roomId: string;
   displayName: string;
   secret?: string;
+  isOnline?: boolean;
   onLeave: (reason?: string) => void;
 }
 
@@ -102,6 +103,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   roomId,
   displayName,
   secret,
+  isOnline = true,
   onLeave,
 }) => {
   const [theme, toggleTheme] = useTheme();
@@ -329,9 +331,17 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   const hostPeer = participants.find((p) => p.id === hostId);
   const hostName = hostPeer?.displayName || 'Host';
 
+  const pendingChatQueueRef = useRef<ClientMessage[]>([]);
+  const [pendingChatCount, setPendingChatCount] = useState(0);
+
   const sendWs = useCallback((msg: ClientMessage) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(msg));
+    } else if (msg.type === 'chat:send') {
+      if (pendingChatQueueRef.current.length < 50) {
+        pendingChatQueueRef.current.push(msg);
+        setPendingChatCount(pendingChatQueueRef.current.length);
+      }
     }
   }, []);
 
@@ -542,6 +552,13 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
 
             case 'room:joined': {
               setWaitingState(null);
+              if (pendingChatQueueRef.current.length > 0 && ws.readyState === WebSocket.OPEN) {
+                const queued = pendingChatQueueRef.current.splice(0);
+                setPendingChatCount(0);
+                for (const qMsg of queued) {
+                  ws.send(JSON.stringify(qMsg));
+                }
+              }
               setRoomName(msg.roomName);
               setVisibility(msg.visibility);
               setMyId(msg.participantId);
@@ -1606,10 +1623,44 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     },
     replyTo?: { id: string; senderName: string; textPreview: string },
   ) => {
+    if (!isOnline) return;
     const key = roomKeyRef.current;
     if (!key || !myId) return;
     playSendPing();
     const timestamp = Date.now();
+    const msgId = `${myId}-${timestamp}-${Math.random().toString(36).slice(2, 7)}`;
+    const isSenderViewOnce = Boolean(media?.viewOnce);
+    const isImage = media?.mediaType === 'image' || (!media?.mediaType && Boolean(media?.dataUrl));
+    const mySocial = getSavedSocialProfile();
+
+    // Optimistic local render so sent messages appear instantly even on slow networks
+    if (REACTION_EMOJIS.has(text.trim()) && !media?.dataUrl) {
+      triggerFloatingReaction(text.trim(), displayName);
+    }
+    setMessages((prev) => {
+      if (prev.some((existing) => existing.id === msgId)) return prev;
+      return [
+        ...prev.slice(-199),
+        {
+          id: msgId,
+          kind: 'chat',
+          senderId: myId,
+          senderName: displayName,
+          senderUsername: mySocial?.username,
+          text,
+          imageDataUrl: isSenderViewOnce || !isImage ? undefined : media?.dataUrl,
+          imageName: isImage ? media?.name : undefined,
+          mediaType: media?.mediaType,
+          mediaDataUrl: isSenderViewOnce ? undefined : media?.dataUrl,
+          mediaName: media?.name,
+          viewOnce: media?.viewOnce,
+          replyTo,
+          timestamp,
+          verifiedE2ee: true,
+        },
+      ];
+    });
+
     const { iv, ciphertext } = await encryptChatPayload(key, roomId, myId, timestamp, {
       text,
       imageDataUrl: media?.mediaType === 'image' || !media?.mediaType ? media?.dataUrl : undefined,
@@ -1623,7 +1674,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     sendWs({
       type: 'chat:send',
       envelope: {
-        id: `${myId}-${timestamp}-${Math.random().toString(36).slice(2, 7)}`,
+        id: msgId,
         senderId: myId,
         senderName: displayName,
         timestamp,
@@ -2763,6 +2814,8 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
             speakingPeerIds={speakingPeerIds}
             onToggleVoice={handleToggleVoice}
             onToggleMute={handleToggleMute}
+            isOnline={isOnline}
+            pendingChatCount={pendingChatCount}
           />
           </div>
         )}

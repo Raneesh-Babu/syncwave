@@ -94,6 +94,7 @@ interface LobbyProps {
   initialRoomId?: string;
   initialSecret?: string;
   notice?: string | null;
+  isOnline?: boolean;
   onDismissNotice?: () => void;
   onJoinRoom: (payload: JoinSessionPayload) => void;
 }
@@ -109,6 +110,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   initialRoomId = '',
   initialSecret = '',
   notice = null,
+  isOnline = true,
   onDismissNotice,
   onJoinRoom,
 }) => {
@@ -257,6 +259,7 @@ export const Lobby: React.FC<LobbyProps> = ({
   const [dmMessages, setDmMessages] = useState<DecryptedDm[]>([]);
   const [dmInput, setDmInput] = useState('');
   const socialWsRef = React.useRef<WebSocket | null>(null);
+  const pendingDmQueueRef = React.useRef<string[]>([]);
   const [adminToast, setAdminToast] = useState<{ text: string; severity: 'info' | 'warning' } | null>(null);
   const isAdmin = socialProfile?.username?.toLowerCase() === 'raneesh';
 
@@ -382,6 +385,12 @@ export const Lobby: React.FC<LobbyProps> = ({
           sessionId: socialProfile.sessionId,
         }),
       );
+      if (pendingDmQueueRef.current.length > 0) {
+        const queued = pendingDmQueueRef.current.splice(0);
+        for (const payload of queued) {
+          ws.send(payload);
+        }
+      }
     };
 
     ws.onmessage = async (event) => {
@@ -714,17 +723,20 @@ export const Lobby: React.FC<LobbyProps> = ({
 
   const handleSendDm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!socialProfile || !activeDmFriend || !dmInput.trim()) return;
+    if (!isOnline || !socialProfile || !activeDmFriend || !dmInput.trim()) return;
     const text = dmInput.trim();
     setDmInput('');
     const encrypted = await encryptDirectMessageForFriend(socialProfile.username, activeDmFriend, text);
-    socialWsRef.current?.send(
-      JSON.stringify({
-        type: 'dm:send',
-        toUsername: activeDmFriend.username,
-        ...encrypted,
-      }),
-    );
+    const payload = JSON.stringify({
+      type: 'dm:send',
+      toUsername: activeDmFriend.username,
+      ...encrypted,
+    });
+    if (socialWsRef.current?.readyState === WebSocket.OPEN) {
+      socialWsRef.current.send(payload);
+    } else if (pendingDmQueueRef.current.length < 50) {
+      pendingDmQueueRef.current.push(payload);
+    }
     const updated = appendDmHistory(activeDmFriend.username, {
       id: encrypted.id,
       fromUsername: socialProfile.username,
@@ -1763,7 +1775,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                     type="text"
                     value={usernameInput}
                     onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
-                    placeholder="e.g. raneesh_99"
+                    placeholder="e.g. alex_99"
                     maxLength={20}
                     required
                     className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-slate-500 outline-none"
@@ -2042,7 +2054,7 @@ export const Lobby: React.FC<LobbyProps> = ({
                       <ShieldAlert className="w-5 h-5" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-white truncate">Admin Console (@raneesh)</p>
+                      <p className="text-sm font-bold text-white truncate">Admin Console</p>
                       <p className="text-[11px] text-slate-400 truncate">
                         Manage live rooms, users, bans &amp; broadcasts
                       </p>
@@ -3314,12 +3326,13 @@ export const Lobby: React.FC<LobbyProps> = ({
                 type="text"
                 value={dmInput}
                 onChange={(e) => setDmInput(e.target.value)}
-                placeholder={`Message @${activeDmFriend.username}…`}
-                className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 rounded-xl px-3 py-2 text-xs text-white outline-none"
+                disabled={!isOnline}
+                placeholder={!isOnline ? 'No internet — unable to send' : `Message @${activeDmFriend.username}…`}
+                className="flex-1 bg-[#0A0F1C] border border-white/10 focus:border-[#00E5FF]/60 disabled:opacity-50 rounded-xl px-3 py-2 text-xs text-white outline-none"
               />
               <button
                 type="submit"
-                disabled={!dmInput.trim()}
+                disabled={!dmInput.trim() || !isOnline}
                 className="px-3.5 py-2 rounded-xl syncwave-cyan-btn disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1"
               >
                 <Send className="w-3.5 h-3.5" />

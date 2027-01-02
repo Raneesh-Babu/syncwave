@@ -107,7 +107,8 @@ function extractMetaTag(html: string, key: string): string | undefined {
 
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 90,
+  max: 300,
+  skip: (req) => req.path === '/health' || req.path.startsWith('/admin'),
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -121,7 +122,7 @@ const adminLimiter = rateLimit({
 
 const strictRoomLimiter = rateLimit({
   windowMs: 60 * 1000,
-  max: 25,
+  max: 60,
   message: { error: 'Too many room requests. Please wait a minute.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -1147,7 +1148,7 @@ function adminAudit(action: string, target: string, ip: string | undefined, outc
   adminAuditLog.unshift(entry);
   if (adminAuditLog.length > 100) adminAuditLog.length = 100;
   console.log(
-    `[ADMIN_AUDIT] ts=${entry.ts} admin=@raneesh action=${action} target=${target} ip=${entry.ip} outcome=${outcome}`,
+    `[ADMIN_AUDIT] ts=${entry.ts} admin=administrator action=${action} target=${target} ip=${entry.ip} outcome=${outcome}`,
   );
 }
 
@@ -1161,7 +1162,7 @@ function requireAdmin(req: express.Request, res: express.Response, next: express
     return;
   }
   if (user.username !== 'raneesh') {
-    res.status(403).json({ error: 'Admin access is restricted to @raneesh.' });
+    res.status(403).json({ error: 'Admin access is restricted to the administrator.' });
     return;
   }
   if (!socialStore.validateAdminSession(user, sessionId)) {
@@ -1330,7 +1331,7 @@ app.post('/api/admin/rooms/:id/peers/:peerId/kick', (req, res) => {
     return;
   }
   if (peer.username === 'raneesh') {
-    res.status(400).json({ error: 'Cannot kick @raneesh via admin action.' });
+    res.status(400).json({ error: 'Cannot perform this action on the administrator account.' });
     return;
   }
   const reason = sanitizeText((req.body as { reason?: string } | undefined)?.reason, 120, 'Removed by administrator.');
@@ -1382,7 +1383,7 @@ app.get('/api/admin/users', (req, res) => {
 app.post('/api/admin/users/:username/disconnect', (req, res) => {
   const target = req.params.username.toLowerCase().trim().replace(/^@/, '');
   if (!target || target === 'raneesh') {
-    res.status(400).json({ error: 'Cannot disconnect @raneesh.' });
+    res.status(400).json({ error: 'Cannot perform this action on the administrator account.' });
     return;
   }
   const reason = sanitizeText((req.body as { reason?: string } | undefined)?.reason, 120, 'Disconnected by administrator.');
@@ -1394,7 +1395,7 @@ app.post('/api/admin/users/:username/disconnect', (req, res) => {
 app.post('/api/admin/users/:username/ban', (req, res) => {
   const target = req.params.username.toLowerCase().trim().replace(/^@/, '');
   if (!target || target === 'raneesh') {
-    res.status(400).json({ error: 'Cannot ban @raneesh.' });
+    res.status(400).json({ error: 'Cannot perform this action on the administrator account.' });
     return;
   }
   const { banned = true, reason } = (req.body || {}) as { banned?: boolean; reason?: string };
@@ -1413,7 +1414,7 @@ app.post('/api/admin/users/:username/ban', (req, res) => {
 app.delete('/api/admin/users/:username', async (req, res) => {
   const target = req.params.username.toLowerCase().trim().replace(/^@/, '');
   if (!target || target === 'raneesh') {
-    res.status(400).json({ error: 'Cannot delete @raneesh.' });
+    res.status(400).json({ error: 'Cannot perform this action on the administrator account.' });
     return;
   }
   const user = socialStore.getUserByUsername(target);
@@ -1492,7 +1493,7 @@ const ALLOWED_SOURCE_TYPES = new Set<MediaSourceType>(['none', 'youtube', 'gdriv
 function checkPeerRateLimit(peer: PeerConnection): boolean {
   const now = Date.now();
   peer.msgTimestamps = peer.msgTimestamps.filter((t) => now - t < 5000);
-  if (peer.msgTimestamps.length >= 45) {
+  if (peer.msgTimestamps.length >= 60) {
     return false;
   }
   peer.msgTimestamps.push(now);
@@ -1906,7 +1907,14 @@ wss.on('connection', (ws: WebSocket, req) => {
     }
 
     if (!currentRoom || !currentPeer) return;
-    if (!checkPeerRateLimit(currentPeer)) {
+    const isLightweightSignal =
+      msg.type === 'chat:typing' ||
+      msg.type === 'chat:seen' ||
+      msg.type === 'chat:presence' ||
+      msg.type === 'playback:heartbeat' ||
+      msg.type === 'voice:signal' ||
+      msg.type === 'p2p:signal';
+    if (!isLightweightSignal && !checkPeerRateLimit(currentPeer)) {
       roomManager.sendToPeer(currentPeer, {
         type: 'room:error',
         code: 'RATE_LIMIT',

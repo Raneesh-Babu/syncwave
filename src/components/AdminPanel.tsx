@@ -429,7 +429,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ socialProfile }) => {
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold text-white">Admin Console</h2>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-[#00E5FF]/15 text-[#00E5FF] border border-[#00E5FF]/35">
-                  @raneesh only
+                  Admin Only
                 </span>
               </div>
               <p className="text-xs text-slate-400">
