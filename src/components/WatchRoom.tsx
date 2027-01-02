@@ -1557,18 +1557,9 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
       if (item.sourceType === 'local' && localBlobsRef.current.has(item.sourceUrl)) {
         setLocalFileUrl(localBlobsRef.current.get(item.sourceUrl) || null);
       }
-      sendWs({
-        type: 'playback:update',
-        action: 'media',
-        position: 0,
-        sourceType: item.sourceType,
-        sourceUrl: item.sourceUrl,
-        sourceTitle: item.sourceTitle,
-      });
-      broadcastP2pPlayback('play', 0);
-      sendWs({ type: 'playback:update', action: 'play', position: 0 });
+      sendWs({ type: 'queue:play', itemId: item.id });
     },
-    [canControl, queue, sendWs, broadcastP2pPlayback],
+    [canControl, queue, sendWs],
   );
 
   const handleNextTrack = useCallback(() => {

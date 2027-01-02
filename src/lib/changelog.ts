@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.62',
+    date: '02/01/2027',
+    title: 'Fix Queue Auto-Play Loop, Startup 0s Seek Reset & Queue Flicker',
+    items: [
+      'Fixed stale onVideoEnded/onPlaybackAction/canControl closures inside YouTube IFrame Player so Queue Auto-Play Next advances to the next video instead of replaying video #1.',
+      'Eliminated the 4–5s startup seek(0) loop and stopped calling cueVideoById() on an ENDED player without stopVideo().',
+      'Updated Queue playback to send atomic queue:play instead of double media+play broadcasts, eliminating Queue screen flickering.',
+    ],
+  },
+  {
     version: 'v3.61',
     date: '02/01/2027',
     title: 'Fix Post-Completion Video Load & Auto-Play Next Freeze',

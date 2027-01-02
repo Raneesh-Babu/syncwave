@@ -73,6 +73,7 @@ interface YTPlayer {
   setPlaybackRate: (rate: number) => void;
   loadVideoById: (videoId: string, startSeconds?: number) => void;
   cueVideoById: (videoId: string, startSeconds?: number) => void;
+  stopVideo?: () => void;
   isMuted?: () => boolean;
   mute?: () => void;
   unMute?: () => void;
@@ -183,6 +184,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const isBufferingRef = useRef<boolean>(false);
   const playbackStateRef = useRef<PlaybackState>(playbackState);
   playbackStateRef.current = playbackState;
+  const onVideoEndedRef = useRef(onVideoEnded);
+  onVideoEndedRef.current = onVideoEnded;
+  const onPlaybackActionRef = useRef(onPlaybackAction);
+  onPlaybackActionRef.current = onPlaybackAction;
+  const canControlRef = useRef(canControl);
+  canControlRef.current = canControl;
 
   const [ytReady, setYtReady] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -464,11 +471,13 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         );
         if (state.isPlaying) {
           suppressOutgoing(1500);
+          suppressSeek(4000);
           ytPlayerRef.current.loadVideoById(videoId, targetPos);
         } else {
           ignorePlayUntilRef.current = 0;
           suppressPause(1200);
-          suppressSeek(1200);
+          suppressSeek(2500);
+          ytPlayerRef.current.stopVideo?.();
           ytPlayerRef.current.cueVideoById(videoId, targetPos);
         }
         return;
@@ -514,7 +523,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             const YTState = window.YT?.PlayerState;
             if (!YTState) return;
             if (e.data === YTState.ENDED) {
-              onVideoEnded();
+              onVideoEndedRef.current();
               return;
             }
             const state = playbackStateRef.current;
@@ -526,7 +535,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 lastYtPosRef.current = currentPos;
                 return;
               }
-              if (!canControl) {
+              if (!canControlRef.current) {
                 if (!state.isPlaying) {
                   suppressPause(600);
                   e.target.pauseVideo();
@@ -536,15 +545,19 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               if (!state.isPlaying) {
                 lastUserActionAtRef.current = Date.now();
                 lastYtPosRef.current = currentPos;
-                onPlaybackAction('play', currentPos);
-              } else if (Date.now() > ignoreSeekUntilRef.current && Math.abs(currentPos - expectedPos) > 1.5) {
+                onPlaybackActionRef.current('play', currentPos);
+              } else if (
+                Date.now() > ignoreSeekUntilRef.current &&
+                !(currentPos < 2 && expectedPos < 6) &&
+                Math.abs(currentPos - expectedPos) > 1.5
+              ) {
                 lastUserActionAtRef.current = Date.now();
                 lastYtPosRef.current = currentPos;
-                onPlaybackAction('seek', currentPos);
+                onPlaybackActionRef.current('seek', currentPos);
               }
             } else if (e.data === YTState.PAUSED) {
               if (Date.now() < ignorePauseUntilRef.current) return;
-              if (!canControl) {
+              if (!canControlRef.current) {
                 if (state.isPlaying) {
                   suppressPlay(600);
                   e.target.playVideo();
@@ -554,7 +567,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               if (state.isPlaying) {
                 lastUserActionAtRef.current = Date.now();
                 lastYtPosRef.current = currentPos;
-                onPlaybackAction('pause', currentPos);
+                onPlaybackActionRef.current('pause', currentPos);
               }
             }
           },
@@ -808,6 +821,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           player.pauseVideo();
         }
         const localPos = player.getCurrentTime();
+        if (state.isPlaying && localPos < 1 && targetPos < 6) {
+          onTelemetryUpdate(0, 'synced');
+          return;
+        }
         const correction = evaluateSyncCorrection(localPos, targetPos, state.isPlaying, state.playbackRate, false);
 
         if (correction.kind === 'hard-seek' && now - lastAutoSeekAtRef.current > SEEK_COOLDOWN_MS) {
