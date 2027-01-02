@@ -512,6 +512,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
           controls: 0,
           disablekb: 1,
           fs: 0,
+          iv_load_policy: 3,
           rel: 0,
           modestbranding: 1,
           playsinline: 1,
@@ -1348,7 +1349,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
             return (
               <div
-                className="absolute inset-0 z-20 flex flex-col justify-between select-none"
+                className={`absolute inset-0 z-20 flex flex-col justify-between select-none transition-colors duration-200 ${
+                  !playbackState.isPlaying ? 'bg-black/50 backdrop-blur-[2px]' : 'bg-transparent'
+                }`}
                 onMouseMove={bumpControlsTimer}
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();

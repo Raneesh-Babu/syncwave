@@ -7,6 +7,15 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.70',
+    date: '02/01/2027',
+    title: 'Clean Paused Scrim & Annotation Suppression for YouTube Overlay',
+    items: [
+      'Added a smooth dark backdrop scrim when YouTube playback is paused so YouTube’s native paused circle/related overlay never peeks behind SyncWave’s Play button.',
+      'Enabled iv_load_policy: 3 to suppress YouTube annotation cards behind the custom overlay.',
+    ],
+  },
+  {
     version: 'v3.69',
     date: '02/01/2027',
     title: 'YouTube Mini-PiP Toolbar, Single-Tap Overlay Toggle & Expanded Tests',
