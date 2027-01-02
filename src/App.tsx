@@ -5,6 +5,7 @@ import { getSavedSocialProfile, isPushPreferenceEnabled, subscribeToWebPush } fr
 import { useTheme } from './lib/theme.ts';
 
 const WatchRoom = lazy(() => import('./components/WatchRoom.tsx'));
+declare const __APP_BUILD_ID__: string;
 
 function extractKeyFromUrl(parsed: URL): string {
   const queryKey = parsed.searchParams.get('key');
@@ -25,7 +26,25 @@ function parseUrlInvite(): { roomId: string; secret: string } {
 export function App() {
   useTheme();
   const initialInvite = parseUrlInvite();
-  const [session, setSession] = useState<JoinSessionPayload | null>(null);
+  const [session, setSession] = useState<JoinSessionPayload | null>(() => {
+    if (initialInvite.roomId) return null;
+    try {
+      const raw = localStorage.getItem('syncwave:activeSession');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as JoinSessionPayload & { joinedAt?: number };
+      if (parsed?.roomId && parsed?.displayName && Date.now() - (parsed.joinedAt || 0) < 2 * 3600_000) {
+        return {
+          roomId: parsed.roomId,
+          displayName: parsed.displayName,
+          secret: parsed.secret,
+          chatWith: parsed.chatWith,
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  });
   const sessionRef = useRef<JoinSessionPayload | null>(null);
   sessionRef.current = session;
   const [homeNotice, setHomeNotice] = useState<string | null>(null);
@@ -54,6 +73,35 @@ export function App() {
 
   useEffect(() => {
     window.scrollTo(0, 0);
+  }, [session]);
+
+  useEffect(() => {
+    const onPreloadError = () => {
+      if (!sessionStorage.getItem('syncwave:chunkReloaded')) {
+        sessionStorage.setItem('syncwave:chunkReloaded', '1');
+        window.location.reload();
+      }
+    };
+    window.addEventListener('vite:preloadError', onPreloadError);
+    return () => window.removeEventListener('vite:preloadError', onPreloadError);
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    let release: (() => void) | undefined;
+    const locks = (navigator as Navigator & {
+      locks?: { request: (name: string, cb: () => Promise<void>) => Promise<void> };
+    }).locks;
+    if (locks?.request) {
+      void locks
+        .request('syncwave-active-session', () => new Promise<void>((resolve) => {
+          release = resolve;
+        }))
+        .catch(() => {});
+    }
+    return () => {
+      release?.();
+    };
   }, [session]);
 
   useEffect(() => {
@@ -123,8 +171,9 @@ export function App() {
     navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
 
     let activeReg: ServiceWorkerRegistration | null = null;
+    const swVersion = typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev';
     void navigator.serviceWorker
-      .register('/sw.js')
+      .register(`/sw.js?v=${encodeURIComponent(swVersion)}`)
       .then((reg) => {
         activeReg = reg;
         if (reg.waiting && hadController) {
@@ -169,6 +218,14 @@ export function App() {
 
   const handleJoinRoom = (payload: JoinSessionPayload) => {
     setHomeNotice(null);
+    try {
+      localStorage.setItem(
+        'syncwave:activeSession',
+        JSON.stringify({ ...payload, joinedAt: Date.now() }),
+      );
+    } catch {
+      // ignore
+    }
     const nextUrl = payload.secret
       ? `/?room=${encodeURIComponent(payload.roomId)}#key=${encodeURIComponent(payload.secret)}`
       : `/?room=${encodeURIComponent(payload.roomId)}`;
@@ -177,6 +234,7 @@ export function App() {
   };
 
   const handleLeaveRoom = (reason?: string) => {
+    localStorage.removeItem('syncwave:activeSession');
     window.history.replaceState({}, '', '/');
     setSession(null);
     if (reason) {

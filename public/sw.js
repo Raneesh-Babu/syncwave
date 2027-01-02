@@ -1,4 +1,5 @@
-const CACHE_NAME = 'syncwave-shell-v7';
+const SW_VERSION = 'v3.65';
+const CACHE_NAME = `syncwave-shell-${SW_VERSION}`;
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -20,12 +21,30 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Never intercept API, Google Drive streams, or WebSocket requests
+  // Never intercept API, Google Drive streams, WebSocket, sw.js, or hashed /assets/* chunks
   if (
     event.request.method !== 'GET' ||
     url.pathname.startsWith('/api/') ||
-    url.pathname.startsWith('/ws')
+    url.pathname.startsWith('/ws') ||
+    url.pathname.startsWith('/assets/') ||
+    url.pathname === '/sw.js'
   ) {
+    return;
+  }
+
+  // Always fetch fresh HTML navigation with no-store so stale index.html never causes blank screens
+  if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
+    event.respondWith(
+      fetch(event.request, { cache: 'no-store' })
+        .then((res) => {
+          if (res.ok && url.origin === self.location.origin) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put('/', copy)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match('/')),
+    );
     return;
   }
 

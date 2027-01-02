@@ -1094,17 +1094,22 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     };
   }, [roomId, displayName, secret, clockSync, sendWs, cleanupVoice, createVoicePeer, triggerFloatingReaction]);
 
-  // Force immediate reconnect if device comes back online while socket is stuck/closed
+  // Force immediate reconnect if device comes back online or PWA resumes from background while socket is stale/closed
   useEffect(() => {
-    if (!isOnline) return;
-    const ws = wsRef.current;
-    if (ws && ws.readyState !== WebSocket.OPEN) {
-      try {
-        ws.close();
-      } catch {
-        // ignore
+    const checkReconnect = () => {
+      if (document.visibilityState === 'hidden') return;
+      const ws = wsRef.current;
+      if (ws && ws.readyState !== WebSocket.OPEN) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
       }
-    }
+    };
+    if (isOnline) checkReconnect();
+    document.addEventListener('visibilitychange', checkReconnect);
+    return () => document.removeEventListener('visibilitychange', checkReconnect);
   }, [isOnline]);
 
   // Disappearing messages purge timer
@@ -1868,7 +1873,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
   }, []);
 
   const handleProgressUpdate = useCallback((cur: number, dur: number) => {
-    if (!audioModeRef.current) return;
     setMediaProgress((prev) =>
       Math.abs(prev.cur - cur) < 0.8 && Math.abs(prev.dur - dur) < 0.8 ? prev : { cur, dur },
     );
@@ -2141,26 +2145,6 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                   title="Load Video URL or Local File"
                 >
                   <Link2 className="w-3.5 h-3.5" /> Media
-                </button>
-                <button
-                  type="button"
-                  onClick={handleForceResync}
-                  title="Tap to Resync Playback"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold font-mono transition-colors ${
-                    syncStatus === 'synced'
-                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-300'
-                      : syncStatus === 'drifting' || syncStatus === 'buffering'
-                        ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/35 text-amber-300'
-                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
-                  }`}
-                >
-                  <RefreshCw
-                    className={`w-3 h-3 ${
-                      syncStatus === 'drifting' || syncStatus === 'buffering' ? 'animate-spin' : ''
-                    }`}
-                  />
-                  <span>{syncStatus === 'no-media' ? 'SYNC' : syncStatus.toUpperCase()}</span>
-                  {rttMs !== null && <span className="hidden sm:inline">• {rttMs}ms</span>}
                 </button>
                 <button
                   type="button"
@@ -2843,6 +2827,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 basePosition: nextPos,
                 updatedAtServerTime: nowServer,
               }));
+              setMediaProgress((prev) => ({ ...prev, cur: nextPos }));
               broadcastP2pPlayback('seek', nextPos);
               sendWs({ type: 'playback:update', action: 'seek', position: nextPos });
             }}
@@ -2854,6 +2839,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
                 basePosition: pos,
                 updatedAtServerTime: nowServer,
               }));
+              setMediaProgress((prev) => ({ ...prev, cur: pos }));
               broadcastP2pPlayback('seek', pos);
               sendWs({ type: 'playback:update', action: 'seek', position: pos });
             }}

@@ -1487,8 +1487,23 @@ app.post('/api/admin/broadcast', (req, res) => {
 // Serve static frontend in production
 if (IS_PROD) {
   const distDir = path.resolve(__dirname, '../dist');
-  app.use(express.static(distDir));
-  app.get('/{*splat}', (_req, res) => {
+  app.use(
+    express.static(distDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        }
+      },
+    }),
+  );
+  app.get('/{*splat}', (req, res) => {
+    if (req.path.startsWith('/assets/') || /\.(js|css|map|mjs)$/i.test(req.path)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.sendFile(path.join(distDir, 'index.html'));
   });
 }

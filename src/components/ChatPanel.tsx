@@ -4,12 +4,10 @@ import {
   ArrowUp,
   Camera,
   CheckCircle2,
-  Clock,
   Crown,
   ExternalLink,
   Eye,
   EyeOff,
-  Headphones,
   ImagePlus,
   ListPlus,
   ListVideo,
@@ -24,11 +22,11 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  Repeat1,
   RotateCcw,
   RotateCw,
   Send,
   Share2,
-  ShieldCheck,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -40,9 +38,9 @@ import {
   Users,
   Video,
   Volume2,
-  VolumeX,
   PhoneCall,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ParticipantInfo,
@@ -57,7 +55,6 @@ import {
   parseMediaUrl,
   resolveYouTubeTitle,
 } from '../lib/mediaUtils.ts';
-import { isChatSoundEnabled, setChatSoundEnabled } from '../lib/soundUtils.ts';
 import { compressImageToDataUrl } from '../lib/subtitleUtils.ts';
 
 export interface DecryptedChatItem {
@@ -431,8 +428,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
   isHost,
   canControl,
   settings,
-  keyFingerprint,
-  isPrivate,
   voiceJoined,
   voiceMuted,
   privateVoiceMode = false,
@@ -475,7 +470,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
   pendingChatCount = 0,
   playbackState,
   mediaProgress = { cur: 0, dur: 0 },
-  audioMode = false,
   repeatMode = 'off',
   shuffleMode = false,
   autoPlayNext = true,
@@ -486,7 +480,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
   onNextTrack,
   onForceResync,
   onTogglePip,
-  onToggleAudioMode,
   onCycleRepeat,
   onToggleShuffle,
   onToggleAutoPlayNext,
@@ -1069,13 +1062,6 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
   };
 
   const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(() => new Set());
-  const [soundOn, setSoundOn] = useState<boolean>(isChatSoundEnabled);
-
-  const handleToggleSound = () => {
-    const next = !soundOn;
-    setSoundOn(next);
-    setChatSoundEnabled(next);
-  };
 
   const renderMessageText = (msgId: string, text: string) => {
     const isSpoiler = settings.blockSpoilers && /\|\|.+?\|\|/.test(text);
@@ -1229,54 +1215,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
         </div>
       )}
 
-      {/* Security Status Strip (Watch Party only; Chat-Only uses ultra-clean Snapchat feed) */}
-      {!compactMobile && !privateChatProtection && (
-        <div className="px-3.5 py-2 bg-emerald-950/25 border-b border-emerald-500/15 flex items-center justify-between text-[11px]">
-          <div className="flex items-center gap-1.5 text-emerald-300 font-medium">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-            <span>{isPrivate ? 'Private Room' : 'Secured Chat'}</span>
-            {settings.burnAfterMs && (
-              <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded">
-                <Clock className="w-2.5 h-2.5" />
-                {Math.round(settings.burnAfterMs / 60000)}m
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleToggleSound}
-              className="p-1 rounded-lg hover:bg-white/10 text-emerald-300"
-              title={soundOn ? 'Mute chat ping sounds' : 'Enable chat ping sounds'}
-            >
-              {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5 text-slate-400" />}
-            </button>
-            <span
-              className="font-mono text-[10px] text-emerald-400/80 bg-emerald-500/10 px-1.5 py-0.5 rounded"
-              title="Room Safety Code"
-            >
-              {keyFingerprint || '••••-••••'}
-            </span>
-          </div>
-
-          {hasNewUnreadBelow && (
-            <button
-              type="button"
-              onClick={() => {
-                if (feedRef.current) {
-                  feedRef.current.scrollTo({
-                    top: privateChatProtection ? feedRef.current.scrollHeight : 0,
-                    behavior: 'smooth',
-                  });
-                }
-                setHasNewUnreadBelow(false);
-              }}
-              className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
-            >
-              ↓ New message
-            </button>
-          )}
-        </div>
+      {hasNewUnreadBelow && (
+        <button
+          type="button"
+          onClick={() => {
+            if (feedRef.current) {
+              feedRef.current.scrollTo({
+                top: privateChatProtection ? feedRef.current.scrollHeight : 0,
+                behavior: 'smooth',
+              });
+            }
+            setHasNewUnreadBelow(false);
+          }}
+          className="absolute bottom-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-sky-500 hover:bg-sky-600 text-white text-xs font-semibold shadow-lg"
+        >
+          ↓ New message
+        </button>
       )}
 
       {/* TAB 1: CHAT */}
@@ -2209,7 +2163,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                 />
               )}
 
-              {/* Primary Transport Controls */}
+              {/* Primary Transport Controls (Icon-Only) */}
               <div className="flex items-center justify-center gap-1.5">
                 <button
                   type="button"
@@ -2217,38 +2171,39 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                   onClick={() => onPrevTrack?.()}
                   className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 disabled:opacity-35"
                   title="Previous Track"
+                  aria-label="Previous Track"
                 >
-                  <SkipBack className="w-3.5 h-3.5" />
+                  <SkipBack className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   disabled={!canControl || playbackState.sourceType === 'none'}
                   onClick={() => onSeekBy?.(-10)}
-                  className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 disabled:opacity-35"
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 disabled:opacity-35"
                   title="Rewind 10s"
+                  aria-label="Rewind 10s"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  10s
+                  <RotateCcw className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
                   disabled={!canControl || playbackState.sourceType === 'none'}
                   onClick={() => onTogglePlayPause?.()}
-                  className="px-4 py-2 rounded-xl syncwave-cyan-btn disabled:opacity-35 text-xs font-bold inline-flex items-center gap-1.5"
+                  className="p-2.5 rounded-xl syncwave-cyan-btn disabled:opacity-35"
                   title={playbackState.isPlaying ? 'Pause' : 'Play'}
+                  aria-label={playbackState.isPlaying ? 'Pause' : 'Play'}
                 >
-                  {playbackState.isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                  {playbackState.isPlaying ? 'Pause' : 'Play'}
+                  {playbackState.isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
                 </button>
                 <button
                   type="button"
                   disabled={!canControl || playbackState.sourceType === 'none'}
                   onClick={() => onSeekBy?.(10)}
-                  className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-semibold text-slate-200 inline-flex items-center gap-1 disabled:opacity-35"
+                  className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 disabled:opacity-35"
                   title="Forward 10s"
+                  aria-label="Forward 10s"
                 >
-                  10s
-                  <RotateCw className="w-3.5 h-3.5" />
+                  <RotateCw className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
@@ -2256,23 +2211,24 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                   onClick={() => onNextTrack?.()}
                   className="p-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 disabled:opacity-35"
                   title="Next Track"
+                  aria-label="Next Track"
                 >
-                  <SkipForward className="w-3.5 h-3.5" />
+                  <SkipForward className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Utility Controls: Sync, PiP, Music Mode, Shuffle, Repeat, Auto */}
+              {/* Utility Controls (Icon-Only: Sync, PiP, Shuffle, Repeat, Auto-Play) */}
               <div className="flex flex-wrap items-center justify-center gap-1.5">
                 {onForceResync && (
                   <button
                     type="button"
                     disabled={playbackState.sourceType === 'none'}
                     onClick={onForceResync}
-                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-slate-200 inline-flex items-center gap-1 disabled:opacity-35"
+                    className="p-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 disabled:opacity-35"
                     title="Force Sync Now"
+                    aria-label="Force Sync Now"
                   >
-                    <RefreshCw className="w-3 h-3 text-[#00E5FF]" />
-                    Sync
+                    <RefreshCw className="w-3.5 h-3.5 text-[#00E5FF]" />
                   </button>
                 )}
                 {onTogglePip && (
@@ -2280,26 +2236,11 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                     type="button"
                     disabled={playbackState.sourceType === 'none'}
                     onClick={onTogglePip}
-                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-slate-200 inline-flex items-center gap-1 disabled:opacity-35"
+                    className="p-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-slate-200 disabled:opacity-35"
                     title="Picture-in-Picture"
+                    aria-label="Picture-in-Picture"
                   >
-                    <PictureInPicture2 className="w-3 h-3" />
-                    PiP
-                  </button>
-                )}
-                {onToggleAudioMode && (
-                  <button
-                    type="button"
-                    onClick={onToggleAudioMode}
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 ${
-                      audioMode
-                        ? 'bg-[#00E5FF]/20 border-[#00E5FF]/50 text-[#00E5FF]'
-                        : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-200'
-                    }`}
-                    title="Music / Audio Mode"
-                  >
-                    <Headphones className="w-3 h-3" />
-                    Music
+                    <PictureInPicture2 className="w-3.5 h-3.5" />
                   </button>
                 )}
                 {onToggleShuffle && (
@@ -2307,14 +2248,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                     type="button"
                     disabled={!canControl}
                     onClick={onToggleShuffle}
-                    className={`px-2 py-1.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 disabled:opacity-35 ${
+                    className={`p-2 rounded-lg border disabled:opacity-35 ${
                       shuffleMode
                         ? 'bg-[#00E5FF]/20 border-[#00E5FF]/50 text-[#00E5FF]'
                         : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
                     }`}
                     title="Shuffle Queue"
+                    aria-label="Shuffle Queue"
                   >
-                    <Shuffle className="w-3 h-3" />
+                    <Shuffle className="w-3.5 h-3.5" />
                   </button>
                 )}
                 {onCycleRepeat && (
@@ -2322,15 +2264,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                     type="button"
                     disabled={!canControl}
                     onClick={onCycleRepeat}
-                    className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-35 ${
+                    className={`p-2 rounded-lg border disabled:opacity-35 ${
                       repeatMode !== 'off'
                         ? 'bg-[#00E5FF]/20 border-[#00E5FF]/50 text-[#00E5FF]'
                         : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
                     }`}
                     title={`Repeat: ${repeatMode}`}
+                    aria-label={`Repeat: ${repeatMode}`}
                   >
-                    <Repeat className="w-3 h-3" />
-                    {repeatMode === 'one' ? '1' : repeatMode === 'all' ? 'All' : ''}
+                    {repeatMode === 'one' ? <Repeat1 className="w-3.5 h-3.5" /> : <Repeat className="w-3.5 h-3.5" />}
                   </button>
                 )}
                 {onToggleAutoPlayNext && (
@@ -2338,14 +2280,15 @@ export const ChatPanel: React.FC<ChatPanelProps> = React.memo(({
                     type="button"
                     disabled={!canControl}
                     onClick={onToggleAutoPlayNext}
-                    className={`px-2 py-1.5 rounded-lg border text-[11px] font-semibold disabled:opacity-35 ${
+                    className={`p-2 rounded-lg border disabled:opacity-35 ${
                       autoPlayNext
                         ? 'bg-[#00E5FF]/20 border-[#00E5FF]/50 text-[#00E5FF]'
                         : 'bg-white/5 hover:bg-white/10 border-white/10 text-slate-300'
                     }`}
                     title={autoPlayNext ? 'Auto-Play Next: ON' : 'Auto-Play Next: OFF'}
+                    aria-label={autoPlayNext ? 'Auto-Play Next: ON' : 'Auto-Play Next: OFF'}
                   >
-                    Auto
+                    <Zap className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>

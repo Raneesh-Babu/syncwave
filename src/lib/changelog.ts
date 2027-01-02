@@ -7,6 +7,17 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.65',
+    date: '02/01/2027',
+    title: 'PWA Versioned Cache & Resume Restore, Icon-Only Queue Deck & Seek Fix',
+    items: [
+      'Versioned sw.js (v3.65) with no-store HTML navigation, 404 guard on missing /assets/* chunks, and vite:preloadError auto-reload to eliminate stale PWA blank screens.',
+      'Persisted active room session (syncwave:activeSession) + Web Lock keepalive + visibilitychange WS reconnect so minimizing the PWA and returning from another app restores your room automatically.',
+      'Fixed seek bar blue dot not moving outside Audio Mode and updated Queue Tab controls to clean icon-only buttons without Music Mode.',
+      'Removed the Private Room security strip and header SYNCED pill button.',
+    ],
+  },
+  {
     version: 'v3.64',
     date: '02/01/2027',
     title: 'Full Media Control Deck in Queue Tab',
