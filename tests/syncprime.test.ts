@@ -234,4 +234,40 @@ describe('Admin Panel (@raneesh) Security & Snapshots', () => {
     expect(purged.map((p) => p.username)).toEqual(['bob_user']);
     expect(store.getUserByUsername('raneesh')).toBeDefined();
   });
+
+  it('deduplicates ghost peers in 1-on-1 friend rooms and resets kick state on unfriend', async () => {
+    const rm = new RoomManager();
+    const verifier = await deriveAuthVerifier('friend-chat-secret');
+    const room = rm.getOrCreateFriendRoom({
+      id: 'CHAT-TEST1234',
+      name: 'Alice & Bob',
+      authVerifier: verifier,
+      participantUsernames: ['alice', 'bob'],
+    });
+
+    const fakeWs = () => ({ readyState: 1, close: () => {}, send: () => {} }) as never;
+    const p1 = rm.addPeer(room, fakeWs(), 'Alice', 'tok_alice');
+    p1.username = 'alice';
+    expect(room.peers.size).toBe(1);
+
+    // Reconnecting Alice with same username/token must remove the old stale peer first
+    const removed = rm.deduplicatePeer(room, 'tok_alice', 'alice');
+    expect(removed).toBe(true);
+    expect(room.peers.size).toBe(0);
+
+    const p1New = rm.addPeer(room, fakeWs(), 'Alice', 'tok_alice');
+    p1New.username = 'alice';
+    const p2 = rm.addPeer(room, fakeWs(), 'Bob', 'tok_bob');
+    p2.username = 'bob';
+    expect(room.peers.size).toBe(2);
+
+    // Kick state resets cleanly on unfriend
+    room.kickedTokens.add('tok_bob');
+    room.kickedUsernames.add('bob');
+    room.kickedPins.set('tok_bob', '1234');
+    rm.resetFriendChatKickState('alice', 'bob');
+    expect(room.kickedTokens.size).toBe(0);
+    expect(room.kickedUsernames.size).toBe(0);
+    expect(room.kickedPins.size).toBe(0);
+  });
 });

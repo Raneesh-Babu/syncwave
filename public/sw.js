@@ -1,4 +1,4 @@
-const SW_VERSION = 'v3.68';
+const SW_VERSION = 'v3.69';
 const CACHE_NAME = `syncwave-shell-${SW_VERSION}`;
 
 self.addEventListener('install', (event) => {

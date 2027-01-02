@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.69',
+    date: '02/01/2027',
+    title: 'YouTube Mini-PiP Toolbar, Single-Tap Overlay Toggle & Expanded Tests',
+    items: [
+      'Restored compact Resize & Exit PiP controls inside YouTube in-app mini-PiP mode instead of rendering the full overlay.',
+      'Added single-tap to toggle YouTube overlay controls off while playing (preserving double-tap -10s / +10s).',
+      'Added automated tests for 1-on-1 ghost peer deduplication and kick/PIN reset on unfriend.',
+    ],
+  },
+  {
     version: 'v3.68',
     date: '02/01/2027',
     title: 'Modern Sleek Video Player Layout',

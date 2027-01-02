@@ -203,6 +203,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const [ytMuted, setYtMuted] = useState(false);
   const [ytSeekFeedback, setYtSeekFeedback] = useState<string | null>(null);
   const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
+  const tapToggleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [gdriveFallbackPreview, setGdriveFallbackPreview] = useState(false);
@@ -1301,7 +1302,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       {playbackState.sourceType === 'youtube' && (
         <>
           <div ref={ytContainerRef} className="w-full h-full pointer-events-none" />
-          {!audioMode && (() => {
+          {!audioMode && !isInAppMiniPip && (() => {
             const pct = ytTime.dur > 0 ? Math.min(100, Math.max(0, (ytTime.cur / ytTime.dur) * 100)) : 0;
             const showUi = !playbackState.isPlaying || ytControlsVisible;
             const bumpControlsTimer = () => {
@@ -1355,13 +1356,22 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                   const side: 'left' | 'right' = x < rect.width / 2 ? 'left' : 'right';
                   const now = Date.now();
                   if (lastTapRef.current && now - lastTapRef.current.time < 280 && lastTapRef.current.side === side) {
+                    if (tapToggleTimerRef.current) clearTimeout(tapToggleTimerRef.current);
                     lastTapRef.current = null;
                     triggerSeekBy(side === 'left' ? -10 : 10);
                     bumpControlsTimer();
                     return;
                   }
                   lastTapRef.current = { time: now, side };
-                  bumpControlsTimer();
+                  if (tapToggleTimerRef.current) clearTimeout(tapToggleTimerRef.current);
+                  tapToggleTimerRef.current = setTimeout(() => {
+                    if (playbackState.isPlaying && ytControlsVisible) {
+                      if (ytHideTimerRef.current) clearTimeout(ytHideTimerRef.current);
+                      setYtControlsVisible(false);
+                    } else {
+                      bumpControlsTimer();
+                    }
+                  }, 260);
                 }}
               >
                 {/* Top Vignette Header */}
@@ -1847,9 +1857,9 @@ export const VideoStage: React.FC<VideoStageProps> = ({
         </div>
       )}
 
-      {/* Top-left floating toolbar (hidden when YouTube unified overlay is active) */}
+      {/* Top-left floating toolbar (hidden when full YouTube overlay is active; shown in mini-PiP) */}
       {playbackState.sourceType !== 'none' &&
-        !(playbackState.sourceType === 'youtube' && !audioMode) &&
+        !(playbackState.sourceType === 'youtube' && !audioMode && !isInAppMiniPip) &&
         pipControlsVisible && (
         <div className="absolute top-3 left-3 flex items-center gap-1.5 z-20 transition-opacity duration-200">
           {canUsePip && (
