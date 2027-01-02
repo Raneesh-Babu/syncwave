@@ -54,7 +54,9 @@ import {
   getOrCreateIdentityKeyPair,
 } from '../lib/crypto.ts';
 import { formatTime, parseMediaUrl } from '../lib/mediaUtils.ts';
-import { AdminPanel } from './AdminPanel.tsx';
+const AdminPanel = React.lazy(() =>
+  import('./AdminPanel.tsx').then((m) => ({ default: m.AdminPanel })),
+);
 import {
   appendDmHistory,
   claimUniqueUsername,
@@ -1071,6 +1073,13 @@ export const Lobby: React.FC<LobbyProps> = ({
       }),
     });
     if (res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        party?: ScheduledParty;
+        hostToken?: string;
+      };
+      if (data.party?.id && data.hostToken) {
+        localStorage.setItem(`syncwave:schedToken:${data.party.id}`, data.hostToken);
+      }
       setSchedTitle('');
       setSchedPreviewImage(undefined);
       setShowScheduleModal(false);
@@ -1108,14 +1117,24 @@ export const Lobby: React.FC<LobbyProps> = ({
     });
     const data = (await res.json()) as { roomId?: string; name?: string };
     if (res.ok && data.roomId) {
-      await fetch(`/api/scheduled/${encodeURIComponent(sp.id)}`, { method: 'DELETE' });
+      const schedToken = localStorage.getItem(`syncwave:schedToken:${sp.id}`) || '';
+      await fetch(`/api/scheduled/${encodeURIComponent(sp.id)}`, {
+        method: 'DELETE',
+        headers: schedToken ? { 'X-Schedule-Token': schedToken } : {},
+      });
+      localStorage.removeItem(`syncwave:schedToken:${sp.id}`);
       recordRecentParty(data.roomId, data.name || sp.title);
       onJoinRoom({ roomId: data.roomId, displayName: cleanName });
     }
   };
 
   const handleDeleteScheduled = async (id: string) => {
-    await fetch(`/api/scheduled/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const schedToken = localStorage.getItem(`syncwave:schedToken:${id}`) || '';
+    await fetch(`/api/scheduled/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: schedToken ? { 'X-Schedule-Token': schedToken } : {},
+    });
+    localStorage.removeItem(`syncwave:schedToken:${id}`);
     fetchLobbyData();
   };
 
@@ -2871,7 +2890,15 @@ export const Lobby: React.FC<LobbyProps> = ({
 
         {activeNav === 'admin' && isAdmin && socialProfile && (
           <section className="animate-tab-enter">
-            <AdminPanel socialProfile={socialProfile} />
+            <React.Suspense
+              fallback={
+                <div className="syncwave-card rounded-2xl p-6 text-center text-xs text-slate-400">
+                  Loading Admin Console…
+                </div>
+              }
+            >
+              <AdminPanel socialProfile={socialProfile} />
+            </React.Suspense>
           </section>
         )}
       </main>

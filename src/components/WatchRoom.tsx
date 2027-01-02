@@ -1093,6 +1093,19 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
     };
   }, [roomId, displayName, secret, clockSync, sendWs, cleanupVoice, createVoicePeer, triggerFloatingReaction]);
 
+  // Force immediate reconnect if device comes back online while socket is stuck/closed
+  useEffect(() => {
+    if (!isOnline) return;
+    const ws = wsRef.current;
+    if (ws && ws.readyState !== WebSocket.OPEN) {
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    }
+  }, [isOnline]);
+
   // Disappearing messages purge timer
   useEffect(() => {
     if (!settings.burnAfterMs) return;
@@ -1390,7 +1403,7 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
         }
         const first = data.items[0];
         sendWs({
-          type: 'queue:set',
+          type: 'queue:add-batch',
           items: data.items.map((it) => ({
             sourceType: it.sourceType,
             sourceUrl: it.sourceUrl,
@@ -2059,22 +2072,20 @@ export const WatchRoom: React.FC<WatchRoomProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             {settings.roomMode === 'chat' ? (
               <>
-                {playbackState.sourceType !== 'none' && (
-                  <button
-                    type="button"
-                    onClick={() => toggleRoomAudioMode()}
-                    className={`p-2.5 rounded-full transition-colors ${
-                      audioMode
-                        ? 'bg-[#00E5FF] text-slate-900'
-                        : theme === 'light'
-                          ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                          : 'bg-white/10 hover:bg-white/15 text-slate-100'
-                    }`}
-                    title={audioMode ? 'Exit Audio Mode' : 'Background Audio Mode'}
-                  >
-                    <Headphones className="w-4 h-4" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => toggleRoomAudioMode()}
+                  className={`p-2.5 rounded-full transition-colors ${
+                    audioMode
+                      ? 'bg-[#00E5FF] text-slate-900'
+                      : theme === 'light'
+                        ? 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                        : 'bg-white/10 hover:bg-white/15 text-slate-100'
+                  }`}
+                  title={audioMode ? 'Exit Audio Mode' : 'Background Audio Mode'}
+                >
+                  <Headphones className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   onClick={handleToggleVoice}

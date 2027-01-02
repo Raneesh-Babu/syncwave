@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const SYNCWAVE_CHANGELOG: ChangelogEntry[] = [
   {
+    version: 'v3.63',
+    date: '02/01/2027',
+    title: 'Private Chat Music Toggle, Scheduled Ownership & Bundle Optimization',
+    items: [
+      'Made the Music / Audio Mode (Headphones) toggle always visible in Private Chat mode even before loading media.',
+      'Protected scheduled party deletion with creator host tokens (X-Schedule-Token), switched Google Drive folder imports to non-destructive queue:add-batch, and forced immediate WebSocket reconnect when coming back online.',
+      'Lazy-loaded the Admin Console bundle so normal users never download admin UI code.',
+    ],
+  },
+  {
     version: 'v3.62',
     date: '02/01/2027',
     title: 'Fix Queue Auto-Play Loop, Startup 0s Seek Reset & Queue Flicker',

@@ -647,6 +647,8 @@ app.get('/api/rooms', (_req, res) => {
 });
 
 // Scheduled parties
+const scheduledHostTokens = new Map<string, string>();
+
 app.get('/api/scheduled', (_req, res) => {
   res.json({ scheduled: roomManager.listScheduled() });
 });
@@ -666,7 +668,9 @@ app.post('/api/scheduled', strictRoomLimiter, (req, res) => {
     sourceTitle,
     sanitizePreviewImage(previewImage),
   );
-  res.status(201).json({ party: created });
+  const hostToken = nanoid(24);
+  scheduledHostTokens.set(created.id, hostToken);
+  res.status(201).json({ party: created, hostToken });
 });
 
 app.post('/api/scheduled/:id/rsvp', (req, res) => {
@@ -680,11 +684,19 @@ app.post('/api/scheduled/:id/rsvp', (req, res) => {
 });
 
 app.delete('/api/scheduled/:id', (req, res) => {
-  const removed = roomManager.deleteScheduled(String(req.params.id));
+  const id = String(req.params.id);
+  const expectedToken = scheduledHostTokens.get(id);
+  const providedToken = (req.header('x-schedule-token') || '').trim();
+  if (expectedToken && providedToken !== expectedToken) {
+    res.status(403).json({ error: 'Only the creator can delete this scheduled party.' });
+    return;
+  }
+  const removed = roomManager.deleteScheduled(id);
   if (!removed) {
     res.status(404).json({ error: 'Scheduled party not found.' });
     return;
   }
+  scheduledHostTokens.delete(id);
   res.json({ ok: true });
 });
 
